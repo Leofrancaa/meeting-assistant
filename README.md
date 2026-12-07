@@ -1,41 +1,125 @@
 # Meeting Assistant (local)
 
-Transcrição local com faster-whisper (large-v3-turbo) e ata via Ollama (Qwen3-4B), tudo offline depois dos downloads.
+Transcrição local com faster-whisper (large-v3-turbo) e ata gerada por LLM local via Ollama (Qwen3-4B). Funciona com áudio misturando português, inglês e chinês. Depois dos downloads, roda 100% offline.
 
-## Pré-requisitos no notebook
-1. Driver NVIDIA atualizado.
-2. Ollama instalado e o modelo baixado:
-   `ollama pull hf.co/unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M`
-3. (Opcional, uso offline do Whisper) copie o modelo para `models\` ao lado do exe:
-   `hf download mobiuslabsgmbh/faster-whisper-large-v3-turbo --local-dir models\faster-whisper-large-v3-turbo`
-   Sem isso, o app baixa o modelo (~800 MB) do Hugging Face na primeira execução.
+Testado para: Windows + NVIDIA com 4 GB de VRAM (RTX 500 Ada).
 
-## Gerar o .exe (em qualquer PC Windows com Python 3.11/3.12 64-bit)
-Rode `build.bat`. O resultado fica em `dist\MeetingAssistant\` (~2 GB, por causa das DLLs CUDA).
-Copie a **pasta inteira** para o notebook e abra `MeetingAssistant.exe`.
+---
 
-Para testar sem gerar exe: `run.bat`.
+## Setup completo no notebook (copiar e colar)
+
+Todos os comandos são para **PowerShell**.
+
+### 1. Ollama + LLM (~2,5 GB)
+
+```powershell
+winget install --id Ollama.Ollama -e
+# feche e abra o PowerShell de novo para o comando "ollama" aparecer no PATH
+
+ollama pull hf.co/unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M
+ollama list
+ollama run hf.co/unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M "Responda só: ok"
+```
+
+Sem winget: instale pelo site https://ollama.com/download e rode os mesmos `ollama pull` / `ollama list`.
+
+### 2. Código + build do .exe
+
+Precisa de Python 3.11 ou 3.12 (64-bit) e Git.
+
+```powershell
+winget install --id Python.Python.3.12 -e
+winget install --id Git.Git -e
+# reabra o PowerShell
+
+cd $HOME\Documents
+git clone https://github.com/Leofrancaa/meeting-assistant.git
+cd meeting-assistant
+.\build.bat
+```
+
+Resultado: `dist\MeetingAssistant\MeetingAssistant.exe` (pasta de ~2 GB, já com as DLLs CUDA, não precisa instalar CUDA).
+
+Para rodar sem gerar exe: `.\run.bat`.
+
+### 3. Modelo Whisper (~1,6 GB) — opcional, para uso offline
+
+Se o notebook tiver internet, **pule este passo**: o app baixa o Whisper sozinho na primeira execução.
+
+Para deixar offline (ou se a rede bloquear o Hugging Face), baixe para a pasta `models\` ao lado do exe:
+
+```powershell
+cd $HOME\Documents\meeting-assistant
+.\.venv\Scripts\Activate.ps1          # venv criada pelo build.bat (já tem huggingface_hub)
+hf download mobiuslabsgmbh/faster-whisper-large-v3-turbo --local-dir dist\MeetingAssistant\models\faster-whisper-large-v3-turbo
+```
+
+Se o `hf` não for reconhecido: `huggingface-cli download ...` com os mesmos argumentos.
+
+Usando `run.bat` em vez do exe, troque o destino para `models\faster-whisper-large-v3-turbo` (na raiz do repo).
+
+Alternativa com mais qualidade (mais lenta, ~3 GB, também cabe em 4 GB em int8):
+
+```powershell
+hf download Systran/faster-whisper-large-v3 --local-dir dist\MeetingAssistant\models\faster-whisper-large-v3
+```
+
+e no `config.json` (ao lado do exe): `"whisper_model": "large-v3"`.
+
+### 4. Checagem rápida
+
+```powershell
+nvidia-smi                 # driver NVIDIA ok (CUDA 12+)
+ollama list                # modelo Qwen3 aparece
+cd dist\MeetingAssistant
+.\MeetingAssistant.exe
+```
+
+A barra de status do app deve mostrar `Ollama OK (...)`, e ao transcrever: `Transcrevendo (cuda)`. Se aparecer `(cpu)`, a GPU não foi usada; veja `meeting_assistant.log`.
+
+### Resumo dos downloads
+
+| O quê | Comando | Tamanho |
+|---|---|---|
+| LLM (ata) | `ollama pull hf.co/unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M` | ~2,5 GB |
+| Whisper turbo | automático, ou `hf download mobiuslabsgmbh/faster-whisper-large-v3-turbo --local-dir ...` | ~1,6 GB |
+| Whisper large-v3 (opcional) | `hf download Systran/faster-whisper-large-v3 --local-dir ...` | ~3 GB |
+| DLLs CUDA (cuBLAS/cuDNN) | instaladas pelo `build.bat` e empacotadas no exe | ~1,5 GB |
+
+Rede corporativa bloqueando Hugging Face/Ollama? Faça os downloads em outra rede. Os modelos do Ollama ficam em `%USERPROFILE%\.ollama\models` e podem ser copiados entre máquinas.
+
+---
 
 ## Uso
+
 - **Abrir áudio…**: mp3/wav/m4a/mp4 → transcrição → ata.
-- **● Gravar microfone**: transcrição ao vivo; **■ Parar** gera a ata.
+- **● Gravar microfone**: transcrição ao vivo (atraso de até ~15 s); **■ Parar** gera a ata.
 - **Ata de .txt…**: refaz a ata a partir de uma transcrição salva (ex.: em outro idioma).
 - **Ata em**: idioma da ata (português / English / 中文).
 
-Saída em `atas\`: `*_transcricao.txt`, `*_ata.md`, `*_ata.json`, e `*_gravacao.wav` no modo microfone.
+Saída em `atas\` ao lado do exe: `*_transcricao.txt`, `*_ata.md`, `*_ata.json` e `*_gravacao.wav` (modo microfone).
 
 ## config.json (criado na 1ª execução, ao lado do exe)
+
 | Chave | Padrão | Nota |
 |---|---|---|
-| `whisper_model` | `large-v3-turbo` | ou `large-v3` (melhor, mais lento), `medium`, ou caminho de pasta |
+| `whisper_model` | `large-v3-turbo` | `large-v3`, `medium`, ou caminho de pasta |
 | `device` | `auto` | `cuda` / `cpu` |
 | `languages` | `["pt","en","zh"]` | idioma detectado por trecho, restrito a esta lista |
-| `mic_max_chunk_s` | 15 | latência máxima do ao vivo |
-| `llm_model` | Qwen3-4B Q4_K_M | qualquer modelo do Ollama |
+| `mic_max_chunk_s` | 15 | latência máxima do modo ao vivo |
+| `llm_model` | Qwen3-4B Q4_K_M | qualquer modelo instalado no Ollama |
 | `num_ctx` | 8192 | baixe para 6144 se o Ollama jogar camadas para a CPU |
-| `chunk_tokens` | 2500 | tamanho de cada trecho no map-reduce |
+| `chunk_tokens` | 2500 | tamanho de cada trecho no map-reduce da ata |
+
+## Como funciona
+
+1. Áudio → Silero VAD separa trechos de fala (pausa > 1,5 s ou até 25 s).
+2. Cada trecho tem o idioma detectado (só entre pt/en/zh) e é transcrito pelo Whisper.
+3. Whisper é descarregado da GPU.
+4. LLM extrai tópicos/decisões/ações por bloco de transcrição e depois consolida numa ata única (map-reduce, para caber em 4 GB de VRAM).
 
 ## Limitações
+
 - Sem diarização: o responsável só aparece quando o nome é dito ("o Wang fica com…").
-- O idioma é detectado por trecho de fala (pausa > 1,5 s ou até 25 s). Troca de idioma no meio da mesma frase tende a sair num idioma só.
+- Troca de idioma no meio da mesma frase tende a sair num idioma só.
 - Logs de erro: `meeting_assistant.log` ao lado do exe.
