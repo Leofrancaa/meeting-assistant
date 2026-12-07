@@ -1,0 +1,831 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Meeting Assistant</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%234f46e5'/%3E%3Cg fill='white'%3E%3Crect x='7' y='13' width='3' height='6' rx='1.5'/%3E%3Crect x='12' y='9' width='3' height='14' rx='1.5'/%3E%3Crect x='17' y='6' width='3' height='20' rx='1.5'/%3E%3Crect x='22' y='11' width='3' height='10' rx='1.5'/%3E%3C/g%3E%3C/svg%3E">
+<style>
+:root{
+  --bg:#f5f6f8; --panel:#fff; --panel-2:#f9fafb; --border:#e6e8ec; --border-2:#d5d9e0;
+  --text:#111827; --muted:#6b7280; --faint:#9ca3af;
+  --accent:#4f46e5; --accent-2:#4338ca; --accent-soft:#eef0ff; --on-accent:#fff;
+  --rec:#e11d48; --rec-soft:#ffe4ea; --ok:#059669; --ok-soft:#dcfce7; --warn:#b45309; --warn-soft:#fef3c7;
+  --pt:#047857; --pt-bg:#d1fae5; --en:#1d4ed8; --en-bg:#dbeafe; --zh:#b91c1c; --zh-bg:#fee2e2;
+  --shadow:0 1px 2px rgba(16,24,40,.05),0 1px 3px rgba(16,24,40,.06);
+  --shadow-lg:0 10px 30px -12px rgba(16,24,40,.18);
+  --r:12px;
+  --font:"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,"Inter",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;
+  --mono:"Cascadia Mono","Cascadia Code",Consolas,ui-monospace,monospace;
+  color-scheme:light;
+}
+@media (prefers-color-scheme:dark){:root{
+  --bg:#0c0f15; --panel:#141923; --panel-2:#10141c; --border:#232a36; --border-2:#2e3644;
+  --text:#e6e9ef; --muted:#9aa3b2; --faint:#6b7483;
+  --accent:#8b8cf8; --accent-2:#a5a6fb; --accent-soft:#1f2140; --on-accent:#0c0f15;
+  --rec:#fb7185; --rec-soft:#3a1720; --ok:#34d399; --ok-soft:#0f2c22; --warn:#fbbf24; --warn-soft:#33270b;
+  --pt:#6ee7b7; --pt-bg:#0f2f25; --en:#93c5fd; --en-bg:#132544; --zh:#fca5a5; --zh-bg:#3a1618;
+  --shadow:0 1px 2px rgba(0,0,0,.3); --shadow-lg:0 10px 30px -12px rgba(0,0,0,.6);
+  color-scheme:dark;
+}}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 var(--font);-webkit-font-smoothing:antialiased}
+button,input,select{font:inherit;color:inherit}
+.hidden{display:none!important}
+.muted{color:var(--muted)}
+.spacer{flex:1}
+svg.i{width:18px;height:18px;flex:none;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+
+/* layout */
+.app{display:grid;grid-template-columns:272px 1fr;height:100vh}
+.side{background:var(--panel);border-right:1px solid var(--border);display:flex;flex-direction:column;min-height:0}
+.main{display:flex;flex-direction:column;min-width:0;min-height:0}
+
+/* sidebar */
+.brand{display:flex;gap:10px;align-items:center;padding:18px 18px 14px}
+.logo{width:34px;height:34px;border-radius:9px;background:linear-gradient(135deg,#6366f1,#4338ca);display:grid;place-items:center;box-shadow:0 4px 12px -4px rgba(79,70,229,.6)}
+.brand b{display:block;font-size:15px;letter-spacing:-.01em}
+.brand span{font-size:12px;color:var(--muted)}
+.side-pad{padding:0 14px}
+.live-item{margin:10px 14px 0;padding:10px 12px;border-radius:10px;background:var(--accent-soft);color:var(--accent-2);display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600;font-size:13px;border:1px solid transparent}
+.live-item.rec{background:var(--rec-soft);color:var(--rec)}
+.live-item:hover{border-color:currentColor}
+.live-item .t{margin-left:auto;font:12px var(--mono);opacity:.85}
+.side-h{display:flex;align-items:center;justify-content:space-between;padding:20px 18px 8px;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--faint)}
+.search{margin:0 14px 8px;position:relative}
+.search input{width:100%;padding:7px 10px 7px 30px;border:1px solid var(--border);border-radius:8px;background:var(--panel-2);outline:none}
+.search input:focus{border-color:var(--accent)}
+.search svg{position:absolute;left:9px;top:9px;width:14px;height:14px;color:var(--faint)}
+.hist{list-style:none;margin:0;padding:0 8px 12px;overflow:auto;flex:1;min-height:0}
+.hist li{padding:9px 10px;border-radius:8px;cursor:pointer;display:flex;flex-direction:column;gap:1px}
+.hist li:hover{background:var(--panel-2)}
+.hist li.active{background:var(--accent-soft)}
+.hist .h-t{font-weight:600;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hist .h-s{font-size:12px;color:var(--muted);display:flex;gap:6px;align-items:center}
+.hist .empty{color:var(--faint);font-size:13px;padding:8px 10px;cursor:default}
+.tag{font-size:10.5px;font-weight:700;padding:1px 6px;border-radius:99px;background:var(--warn-soft);color:var(--warn)}
+.side-foot{border-top:1px solid var(--border);padding:12px 14px;display:flex;flex-direction:column;gap:8px}
+.health{display:flex;align-items:center;gap:8px;font-size:12.5px}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--faint);flex:none}
+.dot.ok{background:var(--ok);box-shadow:0 0 0 3px var(--ok-soft)}
+.dot.bad{background:var(--rec);box-shadow:0 0 0 3px var(--rec-soft)}
+.small{font-size:11.5px}
+
+/* buttons */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;border:1px solid var(--border-2);background:var(--panel);padding:8px 14px;border-radius:9px;cursor:pointer;font-weight:600;font-size:13.5px;transition:background .15s,border-color .15s,transform .05s;white-space:nowrap;text-decoration:none;color:var(--text)}
+.btn:hover{background:var(--panel-2)}
+.btn:active{transform:translateY(1px)}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.btn.primary:hover{background:var(--accent-2)}
+.btn.rec{background:var(--rec);border-color:var(--rec);color:#fff}
+.btn.rec:hover{filter:brightness(.95)}
+.btn.ghost{background:transparent;border-color:transparent;color:var(--muted)}
+.btn.ghost:hover{background:var(--panel-2);color:var(--text)}
+.btn.sm{padding:6px 10px;font-size:12.5px}
+.btn.block{width:100%}
+.btn .k{font-weight:500;opacity:.7}
+
+/* top */
+.top{display:flex;align-items:center;gap:16px;padding:14px 24px;border-bottom:1px solid var(--border);background:var(--panel);min-height:64px}
+.top h1{margin:0;font-size:17px;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.top-title{min-width:0;flex:1}
+.top-title .muted{font-size:12.5px}
+.top-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.seg-wrap{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--muted)}
+.seg{display:inline-flex;background:var(--panel-2);border:1px solid var(--border);border-radius:9px;padding:2px}
+.seg button{border:0;background:transparent;padding:5px 10px;border-radius:7px;cursor:pointer;font-size:12.5px;font-weight:600;color:var(--muted)}
+.seg button.on{background:var(--panel);color:var(--text);box-shadow:var(--shadow)}
+.menu{position:relative}
+.menu-pop{position:absolute;right:0;top:calc(100% + 6px);background:var(--panel);border:1px solid var(--border);border-radius:10px;box-shadow:var(--shadow-lg);padding:6px;min-width:210px;z-index:20}
+.menu-pop a{display:flex;gap:10px;align-items:center;padding:8px 10px;border-radius:7px;color:var(--text);text-decoration:none;font-size:13px}
+.menu-pop a:hover{background:var(--panel-2)}
+.menu-pop a small{margin-left:auto;color:var(--faint);font-family:var(--mono)}
+
+/* start view */
+.start{flex:1;overflow:auto;padding:48px 32px}
+.start-inner{max-width:980px;margin:0 auto}
+.hero h2{font-size:26px;letter-spacing:-.02em;margin:0 0 6px}
+.hero p{margin:0 0 28px;color:var(--muted);font-size:14.5px}
+.cards{display:grid;grid-template-columns:1.25fr 1fr;grid-template-rows:auto auto;gap:16px}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:16px;padding:22px;box-shadow:var(--shadow);display:flex;flex-direction:column;gap:6px;position:relative}
+.card h3{margin:10px 0 0;font-size:16px}
+.card p{margin:0;color:var(--muted)}
+.card-ic{width:42px;height:42px;border-radius:11px;display:grid;place-items:center;background:var(--accent-soft);color:var(--accent)}
+.card-ic svg{width:22px;height:22px}
+.card-ic.red{background:var(--rec-soft);color:var(--rec)}
+.rec-card{grid-row:span 2}
+.rec-card .field{margin-top:auto;padding-top:18px;display:flex;flex-direction:column;gap:10px}
+.field label{font-size:12px;font-weight:600;color:var(--muted)}
+select{width:100%;padding:9px 12px;border:1px solid var(--border-2);border-radius:9px;background:var(--panel)}
+.rec-btn{padding:13px 18px;font-size:15px;border-radius:12px}
+.rec-dot{width:10px;height:10px;border-radius:50%;background:#fff}
+.clickable{cursor:pointer;transition:border-color .15s,box-shadow .15s,transform .15s}
+.clickable:hover{border-color:var(--accent);box-shadow:var(--shadow-lg)}
+.drop.drag{border-color:var(--accent);border-style:dashed;background:var(--accent-soft)}
+.drop small{color:var(--faint)}
+.chips-row{margin-top:22px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;font-size:12.5px;color:var(--muted)}
+.pill{display:inline-flex;gap:6px;align-items:center;padding:4px 10px;border:1px solid var(--border);border-radius:99px;background:var(--panel)}
+.busy-note{margin-bottom:16px;padding:12px 14px;border-radius:10px;background:var(--warn-soft);color:var(--warn);font-weight:600;display:flex;gap:10px;align-items:center}
+
+/* work view */
+.work{flex:1;display:flex;flex-direction:column;min-height:0;padding:16px 24px 20px;gap:14px}
+.prog{background:var(--panel);border:1px solid var(--border);border-radius:var(--r);padding:12px 16px;box-shadow:var(--shadow)}
+.prog-row{display:flex;align-items:center;gap:12px;min-height:32px}
+.badge{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:700;padding:3px 10px;border-radius:99px;background:var(--accent-soft);color:var(--accent-2);white-space:nowrap}
+.badge.rec{background:var(--rec-soft);color:var(--rec)}
+.badge.ok{background:var(--ok-soft);color:var(--ok)}
+.badge.err{background:var(--rec-soft);color:var(--rec)}
+.badge.idle{background:var(--panel-2);color:var(--muted)}
+.badge .pulse{width:7px;height:7px;border-radius:50%;background:currentColor;animation:pulse 1.2s infinite}
+@keyframes pulse{0%{box-shadow:0 0 0 0 currentColor;opacity:1}70%{box-shadow:0 0 0 6px transparent;opacity:.6}100%{opacity:1}}
+.status-txt{color:var(--muted);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.timer{font:600 15px var(--mono);color:var(--rec);letter-spacing:.02em}
+.bar{height:4px;background:var(--panel-2);border-radius:99px;overflow:hidden;margin-top:10px;position:relative}
+.bar>div{height:100%;width:0;background:var(--accent);border-radius:99px;transition:width .4s ease}
+.bar.ind>div{width:30%;position:absolute;animation:ind 1.3s ease-in-out infinite}
+.bar.rec>div{background:var(--rec)}
+.bar.ok>div{background:var(--ok)}
+@keyframes ind{0%{left:-30%}100%{left:100%}}
+.steps{display:flex;gap:6px;margin:10px 0 0;padding:0;list-style:none;font-size:12px;color:var(--faint)}
+.steps li{display:flex;align-items:center;gap:6px}
+.steps li+li::before{content:"";width:22px;height:1px;background:var(--border-2);margin-right:2px}
+.steps .n{width:18px;height:18px;border-radius:50%;border:1.5px solid var(--border-2);display:grid;place-items:center;font-size:10px;font-weight:700}
+.steps li.now{color:var(--text);font-weight:600}
+.steps li.now .n{border-color:var(--accent);color:var(--accent)}
+.steps li.done{color:var(--muted)}
+.steps li.done .n{background:var(--ok);border-color:var(--ok);color:#fff}
+
+.panes{flex:1;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:14px;min-height:0}
+.pane{background:var(--panel);border:1px solid var(--border);border-radius:var(--r);box-shadow:var(--shadow);display:flex;flex-direction:column;min-height:0;position:relative;overflow:hidden}
+.pane-h{display:flex;align-items:center;gap:10px;padding:12px 16px;border-bottom:1px solid var(--border)}
+.pane-h h3{margin:0;font-size:14px}
+.count{font-size:12px;color:var(--faint)}
+.filter{padding:5px 9px;border:1px solid var(--border);border-radius:7px;background:var(--panel-2);width:150px;outline:none;font-size:12.5px}
+.filter:focus{border-color:var(--accent)}
+.lf{display:flex;gap:4px}
+.lf button{border:1px solid var(--border);background:transparent;border-radius:6px;padding:2px 7px;font-size:11px;font-weight:700;cursor:pointer;color:var(--faint);text-transform:uppercase}
+.lf button.on{color:var(--text);border-color:var(--border-2);background:var(--panel-2)}
+
+.tr{overflow:auto;flex:1;padding:6px 0 24px}
+.ln{display:grid;grid-template-columns:64px 34px 1fr;gap:8px;padding:6px 16px;align-items:baseline;border-left:2px solid transparent}
+.ln:hover{background:var(--panel-2)}
+.ln.new{animation:flash 1.6s ease}
+@keyframes flash{from{background:var(--accent-soft);border-left-color:var(--accent)}to{background:transparent}}
+.ln .ts{font:12px var(--mono);color:var(--faint)}
+.lang{font-size:10px;font-weight:800;text-transform:uppercase;padding:1px 0;border-radius:5px;text-align:center;letter-spacing:.03em;background:var(--panel-2);color:var(--muted)}
+.lang.pt{background:var(--pt-bg);color:var(--pt)}
+.lang.en{background:var(--en-bg);color:var(--en)}
+.lang.zh{background:var(--zh-bg);color:var(--zh)}
+.ln .tx{word-wrap:break-word}
+.ln mark{background:var(--warn-soft);color:inherit;border-radius:3px;padding:0 1px}
+.jump{position:absolute;bottom:14px;left:50%;transform:translateX(-50%);box-shadow:var(--shadow-lg)}
+.empty-state{flex:1;display:grid;place-items:center;text-align:center;color:var(--muted);padding:32px}
+.empty-state b{display:block;color:var(--text);margin-bottom:4px;font-size:14.5px}
+.empty-state .ic{width:44px;height:44px;border-radius:12px;background:var(--panel-2);display:grid;place-items:center;margin:0 auto 12px;color:var(--faint)}
+
+/* ata */
+.ata{overflow:auto;flex:1;padding:22px 26px 32px}
+.ata h2{font-size:21px;letter-spacing:-.02em;margin:0 0 8px;line-height:1.3}
+.meta{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:22px}
+.meta span{font-size:12px;color:var(--muted);background:var(--panel-2);border:1px solid var(--border);padding:2px 9px;border-radius:99px}
+.sec{margin-bottom:24px}
+.sec h4{margin:0 0 10px;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--faint);display:flex;align-items:center;gap:8px}
+.sec h4 .n{background:var(--panel-2);border:1px solid var(--border);color:var(--muted);border-radius:99px;padding:0 7px;font-size:11px;letter-spacing:0}
+.summary{font-size:15px;line-height:1.65;margin:0}
+.topics{display:grid;gap:8px}
+.topic{border:1px solid var(--border);border-radius:10px;padding:12px 14px;background:var(--panel-2)}
+.topic b{display:block;margin-bottom:3px}
+.topic p{margin:0;color:var(--muted)}
+.list{list-style:none;margin:0;padding:0;display:grid;gap:7px}
+.list li{display:flex;gap:10px;align-items:flex-start}
+.list li .ic{flex:none;width:20px;height:20px;border-radius:6px;display:grid;place-items:center;margin-top:1px}
+.list li .ic svg{width:13px;height:13px;stroke-width:2.4}
+.list.dec .ic{background:var(--ok-soft);color:var(--ok)}
+.list.pend .ic{background:var(--warn-soft);color:var(--warn)}
+.list.next{counter-reset:n}
+.list.next li .ic{background:var(--accent-soft);color:var(--accent);font-size:11px;font-weight:800}
+.actions{width:100%;border-collapse:separate;border-spacing:0;border:1px solid var(--border);border-radius:10px;overflow:hidden}
+.actions th{text-align:left;font-size:11.5px;font-weight:700;color:var(--muted);background:var(--panel-2);padding:8px 12px;border-bottom:1px solid var(--border)}
+.actions td{padding:10px 12px;border-bottom:1px solid var(--border);vertical-align:top}
+.actions tr:last-child td{border-bottom:0}
+.who{display:flex;align-items:center;gap:8px;white-space:nowrap;font-weight:600}
+.av{width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-size:10.5px;font-weight:800;color:#fff;flex:none}
+.av.none{background:var(--panel-2)!important;color:var(--faint);border:1px dashed var(--border-2)}
+.who.none{color:var(--faint);font-weight:500}
+.due{font-size:12px;font-weight:600;padding:2px 8px;border-radius:6px;background:var(--accent-soft);color:var(--accent-2);white-space:nowrap}
+.due.none{background:transparent;color:var(--faint);font-weight:500;padding:0}
+.dash{color:var(--faint)}
+.skel{display:grid;gap:10px}
+.skel i{display:block;height:12px;border-radius:6px;background:linear-gradient(90deg,var(--panel-2),var(--border),var(--panel-2));background-size:200% 100%;animation:sh 1.4s infinite}
+@keyframes sh{0%{background-position:200% 0}100%{background-position:-200% 0}}
+
+/* toasts */
+#toasts{position:fixed;right:20px;bottom:20px;display:flex;flex-direction:column;gap:8px;z-index:50}
+.toast{background:var(--text);color:var(--bg);padding:10px 14px;border-radius:10px;box-shadow:var(--shadow-lg);max-width:420px;font-size:13px;animation:tin .2s ease}
+.toast.err{background:var(--rec);color:#fff}
+@keyframes tin{from{opacity:0;transform:translateY(6px)}}
+
+@media (max-width:1100px){
+  .panes{grid-template-columns:1fr;grid-template-rows:minmax(260px,1fr) minmax(320px,1.2fr);overflow:auto}
+  .cards{grid-template-columns:1fr}
+  .rec-card{grid-row:auto}
+}
+@media (max-width:760px){.app{grid-template-columns:1fr}.side{display:none}}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></symbol>
+  <symbol id="i-doc" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 4v12M7 11l5 5 5-5M4 20h16"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="i-redo" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 5 5 9-10"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 8v5M12 16.5v.5"/></symbol>
+  <symbol id="i-wave" viewBox="0 0 24 24"><path d="M3 12h2M7 8v8M11 5v14M15 8v8M19 11v2"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
+</svg>
+
+<div class="app">
+  <aside class="side">
+    <div class="brand">
+      <div class="logo"><svg viewBox="0 0 24 24" width="20" height="20" fill="#fff"><rect x="4" y="10" width="2.6" height="4" rx="1.3"/><rect x="8.5" y="7" width="2.6" height="10" rx="1.3"/><rect x="13" y="4.5" width="2.6" height="15" rx="1.3"/><rect x="17.4" y="8.5" width="2.6" height="7" rx="1.3"/></svg></div>
+      <div><b>Meeting Assistant</b><span>local · offline</span></div>
+    </div>
+    <div class="side-pad"><button class="btn primary block" id="newBtn"><svg class="i"><use href="#i-plus"/></svg>Nova reunião</button></div>
+    <div class="live-item hidden" id="liveItem"><span class="badge rec" style="padding:0;background:none"><span class="pulse"></span></span><span id="liveTxt">Em andamento</span><span class="t" id="liveT"></span></div>
+    <div class="side-h"><span>Histórico</span><span id="histCount"></span></div>
+    <div class="search"><svg class="i"><use href="#i-search"/></svg><input id="histSearch" placeholder="Buscar reunião"></div>
+    <ul class="hist" id="hist"></ul>
+    <div class="side-foot">
+      <div class="health"><span class="dot" id="srvDot"></span><span id="srvTxt">Conectando…</span></div>
+      <div class="health"><span class="dot" id="olDot"></span><span id="olTxt">Ollama…</span></div>
+      <button class="btn ghost sm" id="folderBtn" style="justify-content:flex-start;padding-left:4px"><svg class="i"><use href="#i-folder"/></svg>Abrir pasta das atas</button>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="top">
+      <div class="top-title"><h1 id="title">Nova reunião</h1><div class="muted" id="subtitle">Grave, envie um áudio ou uma transcrição</div></div>
+      <div class="top-actions">
+        <div class="seg-wrap">Ata em <div class="seg" id="langSeg"></div></div>
+        <div id="ataActions" class="hidden" style="display:flex;gap:8px">
+          <button class="btn sm" id="regenBtn" title="Gera a ata de novo no idioma selecionado"><svg class="i"><use href="#i-redo"/></svg><span id="regenTxt">Regerar ata</span></button>
+          <button class="btn sm" id="copyBtn"><svg class="i"><use href="#i-copy"/></svg>Copiar</button>
+          <div class="menu"><button class="btn sm" id="dlBtn"><svg class="i"><use href="#i-down"/></svg>Baixar</button><div class="menu-pop hidden" id="dlPop"></div></div>
+        </div>
+      </div>
+    </header>
+
+    <!-- início -->
+    <section class="start" id="startView">
+      <div class="start-inner">
+        <div class="busy-note hidden" id="busyNote"><svg class="i"><use href="#i-wave"/></svg><span>Há um processamento em andamento. Aguarde terminar para começar outro.</span><span class="spacer"></span><button class="btn sm" id="goLive">Acompanhar</button></div>
+        <div class="hero"><h2>Como vai ser a reunião?</h2><p>Transcrição e ata são geradas aqui no computador. Nada sai da máquina.</p></div>
+        <div class="cards">
+          <div class="card rec-card">
+            <div class="card-ic red"><svg class="i"><use href="#i-mic"/></svg></div>
+            <h3>Gravar ao vivo</h3>
+            <p>Transcreve enquanto a reunião acontece, em português, inglês e chinês. Ao parar, a ata é gerada.</p>
+            <div class="field">
+              <label for="micSel">Microfone</label>
+              <select id="micSel"></select>
+              <button class="btn rec rec-btn" id="recBtn"><span class="rec-dot"></span>Começar a gravar</button>
+            </div>
+          </div>
+          <label class="card drop clickable" id="drop">
+            <input type="file" id="audioIn" accept="audio/*,video/*,.mp3,.wav,.m4a,.mp4,.ogg,.flac,.aac,.wma,.webm" hidden>
+            <div class="card-ic"><svg class="i"><use href="#i-up"/></svg></div>
+            <h3>Arquivo de áudio</h3>
+            <p>Arraste o arquivo aqui ou clique para escolher.<br><small>mp3 · wav · m4a · mp4 · ogg · flac · webm</small></p>
+          </label>
+          <label class="card clickable" id="txtCard">
+            <input type="file" id="txtIn" accept=".txt,text/plain" hidden>
+            <div class="card-ic"><svg class="i"><use href="#i-doc"/></svg></div>
+            <h3>Transcrição existente</h3>
+            <p>Gera a ata a partir de um <code>.txt</code> salvo antes.</p>
+          </label>
+        </div>
+        <div class="chips-row">
+          <span class="pill"><svg class="i" style="width:14px;height:14px"><use href="#i-lock"/></svg>100% local</span>
+          <span class="pill" id="pillWhisper">Whisper</span>
+          <span class="pill" id="pillLlm">LLM</span>
+          <span class="pill">pt · en · 中文 por trecho</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- reunião (ao vivo ou histórico) -->
+    <section class="work hidden" id="workView">
+      <div class="prog" id="prog">
+        <div class="prog-row">
+          <span class="badge" id="phaseBadge">—</span>
+          <span class="status-txt" id="statusTxt"></span>
+          <span class="spacer"></span>
+          <span class="timer hidden" id="recTimer">00:00</span>
+          <button class="btn rec sm hidden" id="stopBtn">■ Parar e gerar ata</button>
+          <button class="btn ghost sm hidden" id="cancelBtn">Cancelar</button>
+        </div>
+        <div class="bar" id="bar"><div id="barFill"></div></div>
+        <ol class="steps" id="steps">
+          <li data-s="tr"><span class="n">1</span>Transcrição</li>
+          <li data-s="ata"><span class="n">2</span>Ata</li>
+          <li data-s="done"><span class="n">3</span>Pronto</li>
+        </ol>
+      </div>
+      <div class="panes">
+        <div class="pane">
+          <div class="pane-h">
+            <h3>Transcrição</h3><span class="count" id="lineCount"></span>
+            <span class="spacer"></span>
+            <div class="lf" id="langFilter"></div>
+            <input class="filter" id="trFilter" placeholder="Filtrar…">
+          </div>
+          <div class="tr" id="tr"></div>
+          <button class="btn sm jump hidden" id="jumpBtn">↓ Acompanhar ao vivo</button>
+        </div>
+        <div class="pane">
+          <div class="pane-h"><h3>Ata</h3><span class="spacer"></span><span class="count" id="ataLang"></span></div>
+          <div class="ata" id="ata"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+<div id="toasts"></div>
+
+<script>
+"use strict";
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const icon = id => `<svg class="i"><use href="#${id}"/></svg>`;
+const store = {get(k,d){try{return localStorage.getItem(k) ?? d}catch{return d}}, set(k,v){try{localStorage.setItem(k,v)}catch{}}};
+
+const LANG_SHORT = {"português":"PT","English":"EN","中文":"中文"};
+const L = {
+  "português":{resumo:"Resumo",topicos:"Tópicos",decisoes:"Decisões",acoes:"Ações e responsáveis",resp:"Responsável",tarefa:"Tarefa",prazo:"Prazo",prox:"Próximos passos",pend:"Pendências",nd:"não definido",ni:"não identificado"},
+  "English":{resumo:"Summary",topicos:"Topics",decisoes:"Decisions",acoes:"Action items",resp:"Owner",tarefa:"Task",prazo:"Due",prox:"Next steps",pend:"Open issues",nd:"not defined",ni:"not identified"},
+  "中文":{resumo:"摘要",topicos:"议题",decisoes:"决定",acoes:"行动项与负责人",resp:"负责人",tarefa:"任务",prazo:"截止日期",prox:"下一步",pend:"待定事项",nd:"未定",ni:"未识别"},
+};
+const PHASES = {
+  starting:["Iniciando",""], decoding:["Lendo áudio",""], loading:["Carregando modelo",""],
+  transcribing:["Transcrevendo",""], recording:["Gravando","rec"], stopping:["Finalizando","rec"],
+  loaded:["Transcrição carregada",""], ata:["Gerando ata",""], done:["Concluído","ok"],
+  error:["Erro","err"], cancelled:["Cancelado","idle"], empty:["Sem fala","idle"], idle:["Parado","idle"],
+  uploading:["Enviando arquivo",""], hist:["Salva","ok"], "hist-noata":["Sem ata","idle"],
+};
+const BUSY = new Set(["starting","decoding","loading","transcribing","recording","stopping","loaded","ata","uploading"]);
+const TR_PHASES = new Set(["starting","decoding","loading","transcribing","recording","stopping","loaded","uploading"]);
+
+let info = null, live = null, hist = [], view = {mode:"start"}, timerId = null;
+let lang = store.get("ma.lang", null);
+const langOn = new Set(["pt","en","zh","other"]);
+
+/* ------------------------------------------------------------------ API */
+async function req(path, opts = {}) {
+  const r = await fetch(path, opts);
+  if (!r.ok) { let d; try { d = (await r.json()).detail } catch {} throw new Error(d || `${r.status} ${r.statusText}`) }
+  return r.json();
+}
+const post = (path, body) => req(path, {method:"POST", headers:{"X-MA":"1","Content-Type":"application/json"}, body: JSON.stringify(body ?? {})});
+
+function upload(path, file, onProgress) {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open("POST", path);
+    x.setRequestHeader("X-MA", "1");
+    x.setRequestHeader("Content-Type", "application/octet-stream");
+    x.upload.onprogress = e => e.lengthComputable && onProgress(e.loaded / e.total);
+    x.onload = () => {
+      if (x.status < 300) return resolve();
+      let d; try { d = JSON.parse(x.responseText).detail } catch {}
+      reject(new Error(d || `${x.status}`));
+    };
+    x.onerror = () => reject(new Error("Falha de conexão com o servidor."));
+    x.send(file);
+  });
+}
+
+function toast(msg, err = false) {
+  const t = document.createElement("div");
+  t.className = "toast" + (err ? " err" : "");
+  t.textContent = msg;
+  $("#toasts").append(t);
+  setTimeout(() => t.remove(), err ? 7000 : 3200);
+}
+
+/* ------------------------------------------------------------------ info / histórico */
+async function loadInfo() {
+  try {
+    info = await req("/api/info");
+  } catch (e) { return }
+  $("#olDot").className = "dot " + (info.ollama.ok ? "ok" : "bad");
+  $("#olTxt").textContent = info.ollama.ok ? "Ollama pronto" : "Ollama indisponível";
+  $("#olTxt").title = info.ollama.msg;
+  $("#pillWhisper").textContent = "Whisper " + info.whisper_model;
+  $("#pillLlm").textContent = info.llm_model.split("/").pop().replace(/-GGUF/i, "");
+  if (!lang || !info.languages.includes(lang)) lang = info.ata_language;
+  renderLangSeg();
+  const sel = $("#micSel"), keep = store.get("ma.mic", null);
+  sel.innerHTML = info.mics.length ? info.mics.map(m => `<option value="${m.id}">${esc(m.name)}</option>`).join("")
+                                   : `<option value="">Nenhum microfone encontrado</option>`;
+  const pick = info.mics.find(m => String(m.id) === keep) || info.mics.find(m => m.id === info.default_mic);
+  if (pick) sel.value = pick.id;
+  $("#recBtn").disabled = !info.mics.length;
+}
+
+function renderLangSeg() {
+  $("#langSeg").innerHTML = (info?.languages || Object.keys(L)).map(l =>
+    `<button data-l="${esc(l)}" class="${l === lang ? "on" : ""}">${LANG_SHORT[l] || esc(l)}</button>`).join("");
+}
+$("#langSeg").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  lang = b.dataset.l; store.set("ma.lang", lang); renderLangSeg(); updateRegenLabel();
+});
+
+async function loadHistory() {
+  try { hist = await req("/api/history") } catch { return }
+  renderHistory();
+}
+function renderHistory() {
+  const q = $("#histSearch").value.trim().toLowerCase();
+  const liveId = isBusy() ? live.id : null;
+  const items = hist.filter(h => h.id !== liveId && (!q || `${h.titulo || ""} ${h.id} ${h.fonte || ""}`.toLowerCase().includes(q)));
+  $("#histCount").textContent = hist.length || "";
+  const activeId = view.mode === "hist" ? view.id : null;
+  $("#hist").innerHTML = items.length ? items.map(h => {
+    const d = h.data || new Date(h.mtime * 1000).toLocaleString("pt-BR", {dateStyle:"short", timeStyle:"short"});
+    return `<li data-id="${esc(h.id)}" class="${h.id === activeId ? "active" : ""}">
+      <span class="h-t">${esc(h.titulo || h.id)}</span>
+      <span class="h-s">${esc(d)}${h.duracao ? " · " + esc(h.duracao) : ""}${h.has_ata ? "" : ' <span class="tag">sem ata</span>'}</span></li>`;
+  }).join("") : `<li class="empty">${hist.length ? "Nada encontrado." : "As reuniões processadas aparecem aqui."}</li>`;
+}
+$("#histSearch").addEventListener("input", renderHistory);
+$("#hist").addEventListener("click", e => { const li = e.target.closest("li[data-id]"); if (li) openHist(li.dataset.id) });
+
+/* ------------------------------------------------------------------ views */
+function showStart() {
+  view = {mode:"start"};
+  $("#startView").classList.remove("hidden"); $("#workView").classList.add("hidden");
+  $("#title").textContent = "Nova reunião";
+  $("#subtitle").textContent = "Grave, envie um áudio ou uma transcrição";
+  $("#ataActions").classList.add("hidden");
+  $("#busyNote").classList.toggle("hidden", !isBusy());
+  renderHistory();
+}
+function showWork() { $("#startView").classList.add("hidden"); $("#workView").classList.remove("hidden") }
+
+function showLive() {
+  view = {mode:"live"};
+  showWork(); renderLive(); renderHistory();
+}
+
+async function openHist(id) {
+  let m;
+  try { m = await req("/api/meetings/" + encodeURIComponent(id)) } catch (e) { return toast(e.message, true) }
+  view = {mode:"hist", id, data:m};
+  showWork();
+  const a = m.ata;
+  $("#title").textContent = a?.titulo || id;
+  $("#subtitle").textContent = a?.meta ? [a.meta.data, a.meta.fonte, a.meta.duracao].filter(Boolean).join(" · ") : id;
+  setProgress(a ? "hist" : "hist-noata", a ? "Reunião salva" : "A transcrição está salva, mas ainda não tem ata.", null);
+  renderTranscript(m.lines, false);
+  renderAta(a, a ? null : "noata");
+  setActions(id, m.files, !!a);
+  renderHistory();
+}
+
+/* ------------------------------------------------------------------ live state */
+const isBusy = () => live && BUSY.has(live.phase);
+
+function onEvent(ev) {
+  switch (ev.type) {
+    case "snapshot":
+      live = ev.state;
+      if (isBusy() && view.mode === "start" && !$("#startView").dataset.touched) showLive();
+      else if (view.mode === "live") renderLive();
+      break;
+    case "reset":
+      live = Object.assign({phase:"starting", status:"", progress:null, lines:[], ata:null, md:null, id:null}, ev.job);
+      if (view.mode !== "hist") showLive();
+      break;
+    case "status":
+      if (!live) return; live.status = ev.msg; live.progress = ev.progress;
+      if (view.mode === "live") renderProgressLive();
+      break;
+    case "phase":
+      if (!live) return; live.phase = ev.phase; Object.assign(live, ev.extra || {});
+      if (view.mode === "live") { renderProgressLive(); renderHeaderLive(); if (!live.ata) renderAta(null, ataPlaceholder()) }
+      if (ev.phase === "error") toast(ev.extra?.error || "Erro no processamento.", true);
+      if (["done","error","cancelled","empty"].includes(ev.phase)) { loadHistory(); if (ev.phase === "done") toast("Ata pronta.") }
+      if (ev.phase === "recording" || ev.phase === "transcribing") loadHistory();
+      break;
+    case "line":
+      if (!live) return; live.lines.push(ev.line);
+      if (view.mode === "live") appendLine(ev.line);
+      break;
+    case "ata":
+      if (!live) return; live.ata = ev.ata; live.md = ev.md; live.id = ev.id;
+      if (view.mode === "live") { renderAta(ev.ata); renderHeaderLive(); }
+      break;
+  }
+  renderLiveItem();
+  $("#busyNote").classList.toggle("hidden", !isBusy());
+}
+
+function renderLive() {
+  if (!live) return;
+  renderHeaderLive();
+  renderProgressLive();
+  renderTranscript(live.lines, true);
+  renderAta(live.ata, live.ata ? null : ataPlaceholder());
+}
+function renderHeaderLive() {
+  const a = live.ata;
+  $("#title").textContent = a?.titulo || (live.kind === "mic" ? "Gravação ao vivo" : live.fonte || "Processando");
+  $("#subtitle").textContent = a?.meta ? [a.meta.data, a.meta.fonte, a.meta.duracao].filter(Boolean).join(" · ")
+    : (live.started_at ? "Iniciado às " + new Date(live.started_at).toLocaleTimeString("pt-BR", {hour:"2-digit", minute:"2-digit"}) : "");
+  if (live.id && (live.ata || ["error","cancelled"].includes(live.phase)))
+    setActions(live.id, ["transcricao.txt", ...(live.ata ? ["ata.md","ata.json"] : []), ...(live.kind === "mic" ? ["gravacao.wav"] : [])], !!live.ata);
+  else $("#ataActions").classList.add("hidden");
+}
+function renderProgressLive() { setProgress(live.phase, live.status, live.progress) }
+
+function ataPlaceholder() {
+  if (!live) return null;
+  if (live.phase === "ata") return "gen";
+  if (TR_PHASES.has(live.phase)) return "wait";
+  if (live.phase === "error") return "err";
+  if (live.phase === "empty") return "empty";
+  if (live.phase === "cancelled") return "cancel";
+  return null;
+}
+
+/* ------------------------------------------------------------------ progresso */
+function setProgress(phase, status, progress) {
+  const [label, cls] = PHASES[phase] || [phase, ""];
+  const busy = BUSY.has(phase);
+  const b = $("#phaseBadge");
+  b.className = "badge " + cls;
+  b.innerHTML = (busy ? '<span class="pulse"></span>' : "") + esc(label);
+  $("#statusTxt").textContent = status || "";
+  $("#statusTxt").title = status || "";
+
+  const bar = $("#bar"), fill = $("#barFill");
+  bar.className = "bar";
+  bar.classList.toggle("hidden", !busy && phase !== "done");
+  if (phase === "recording" || phase === "stopping") { bar.classList.add("rec", "ind") }
+  else if (phase === "done") { bar.classList.add("ok"); fill.style.width = "100%" }
+  else if (progress == null) { bar.classList.add("ind"); fill.style.width = "" }
+  else fill.style.width = Math.max(2, progress * 100) + "%";
+
+  const st = TR_PHASES.has(phase) ? 0 : phase === "ata" ? 1 : ["done","hist"].includes(phase) ? 3 : phase === "hist-noata" ? 1 : -1;
+  $("#steps").classList.toggle("hidden", st < 0 && !["error"].includes(phase));
+  document.querySelectorAll("#steps li").forEach((li, i) => {
+    li.className = i < st ? "done" : i === st && st < 3 ? "now" : "";
+    li.querySelector(".n").innerHTML = i < st ? icon("i-check") : i + 1;
+  });
+
+  const isLive = view.mode === "live";
+  $("#stopBtn").classList.toggle("hidden", !(isLive && phase === "recording"));
+  $("#cancelBtn").classList.toggle("hidden", !(isLive && live?.kind === "file" && ["decoding","transcribing"].includes(phase)));
+  const timing = isLive && (phase === "recording" || phase === "stopping") && live?.rec_started;
+  $("#recTimer").classList.toggle("hidden", !timing);
+  clearInterval(timerId);
+  if (timing) { const t0 = new Date(live.rec_started); const tick = () => $("#recTimer").textContent = fmtDur((Date.now() - t0) / 1000); tick(); timerId = setInterval(tick, 1000) }
+}
+const fmtDur = s => { s = Math.max(0, Math.floor(s)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60;
+  return (h ? h + ":" + String(m).padStart(2, "0") : String(m).padStart(2, "0")) + ":" + String(x).padStart(2, "0") };
+
+let liveTick = null;
+function renderLiveItem() {
+  const el = $("#liveItem"), busy = isBusy();
+  el.classList.toggle("hidden", !busy);
+  clearInterval(liveTick);
+  if (!busy) return;
+  const rec = live.phase === "recording";
+  el.classList.toggle("rec", rec);
+  $("#liveTxt").textContent = rec ? "Gravando" : (PHASES[live.phase]?.[0] || "Processando") + "…";
+  $("#liveT").textContent = "";
+  if (rec && live.rec_started) { const t0 = new Date(live.rec_started); const f = () => $("#liveT").textContent = fmtDur((Date.now() - t0) / 1000); f(); liveTick = setInterval(f, 1000) }
+  else if (live.progress != null) $("#liveT").textContent = Math.round(live.progress * 100) + "%";
+}
+$("#liveItem").addEventListener("click", showLive);
+
+/* ------------------------------------------------------------------ transcrição */
+const LINE_RE = /^\[(\d+:\d+:\d+)\]\s*\[([\w-]+)\]\s*(.*)$/;
+function lineEl(raw, fresh) {
+  const m = raw.match(LINE_RE);
+  const div = document.createElement("div");
+  div.className = "ln" + (fresh ? " new" : "");
+  const [ts, lg, tx] = m ? [m[1].replace(/^00:/, ""), m[2], m[3]] : ["", "", raw];
+  const key = ["pt","en","zh"].includes(lg) ? lg : "other";
+  div.dataset.lang = key; div.dataset.text = tx.toLowerCase();
+  div.innerHTML = `<span class="ts">${esc(ts)}</span><span class="lang ${key}">${esc(lg || "—")}</span><span class="tx">${esc(tx)}</span>`;
+  applyFilter(div);
+  return div;
+}
+function renderTranscript(lines, isLive) {
+  const tr = $("#tr");
+  tr.innerHTML = "";
+  if (!lines.length) {
+    const msg = isLive && live && BUSY.has(live.phase)
+      ? (live.phase === "recording" ? ["Ouvindo…", "As falas aparecem aqui conforme são transcritas."] : ["Preparando…", live.status || ""])
+      : ["Sem transcrição", "Nenhuma fala reconhecida."];
+    tr.innerHTML = `<div class="empty-state"><div><div class="ic">${icon("i-wave")}</div><b>${esc(msg[0])}</b>${esc(msg[1])}</div></div>`;
+  } else {
+    const frag = document.createDocumentFragment();
+    lines.forEach(l => frag.append(lineEl(l, false)));
+    tr.append(frag);
+    if (isLive) tr.scrollTop = tr.scrollHeight;
+  }
+  buildLangFilter(lines);
+  updateCount();
+  $("#jumpBtn").classList.add("hidden");
+}
+function appendLine(raw) {
+  const tr = $("#tr");
+  if (tr.querySelector(".empty-state")) tr.innerHTML = "";
+  const near = tr.scrollHeight - tr.scrollTop - tr.clientHeight < 80;
+  tr.append(lineEl(raw, true));
+  if (near) tr.scrollTop = tr.scrollHeight; else $("#jumpBtn").classList.remove("hidden");
+  buildLangFilter(live.lines);
+  updateCount();
+}
+$("#tr").addEventListener("scroll", () => {
+  const tr = $("#tr");
+  if (tr.scrollHeight - tr.scrollTop - tr.clientHeight < 80) $("#jumpBtn").classList.add("hidden");
+});
+$("#jumpBtn").addEventListener("click", () => { const tr = $("#tr"); tr.scrollTop = tr.scrollHeight });
+
+function buildLangFilter(lines) {
+  const found = new Set(lines.map(l => (l.match(LINE_RE) || [])[2]).filter(Boolean).map(l => ["pt","en","zh"].includes(l) ? l : "other"));
+  const keys = ["pt","en","zh","other"].filter(k => found.has(k));
+  const html = keys.length > 1 ? keys.map(k => `<button data-k="${k}" class="${langOn.has(k) ? "on" : ""}">${k === "other" ? "?" : k}</button>`).join("") : "";
+  if ($("#langFilter").innerHTML !== html) $("#langFilter").innerHTML = html;
+}
+$("#langFilter").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  const k = b.dataset.k; langOn.has(k) ? langOn.delete(k) : langOn.add(k);
+  b.classList.toggle("on"); document.querySelectorAll("#tr .ln").forEach(applyFilter); updateCount();
+});
+$("#trFilter").addEventListener("input", () => { document.querySelectorAll("#tr .ln").forEach(applyFilter); updateCount() });
+function applyFilter(div) {
+  const q = $("#trFilter").value.trim().toLowerCase();
+  const show = langOn.has(div.dataset.lang) && (!q || div.dataset.text.includes(q));
+  div.classList.toggle("hidden", !show);
+  const tx = div.querySelector(".tx"), raw = tx.textContent;
+  if (q && show) {
+    const i = raw.toLowerCase().indexOf(q);
+    tx.innerHTML = esc(raw.slice(0, i)) + "<mark>" + esc(raw.slice(i, i + q.length)) + "</mark>" + esc(raw.slice(i + q.length));
+  } else if (tx.querySelector("mark")) tx.textContent = raw;
+}
+function updateCount() {
+  const all = document.querySelectorAll("#tr .ln").length, vis = document.querySelectorAll("#tr .ln:not(.hidden)").length;
+  $("#lineCount").textContent = all ? (vis === all ? `${all} falas` : `${vis} de ${all}`) : "";
+}
+
+/* ------------------------------------------------------------------ ata */
+const COLORS = ["#4f46e5","#0891b2","#059669","#d97706","#db2777","#7c3aed","#2563eb","#dc2626"];
+function avatar(name, none) {
+  if (none) return `<span class="av none">?</span>`;
+  const ini = name.split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0]).join("").toUpperCase() || "?";
+  let h = 0; for (const c of name) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return `<span class="av" style="background:${COLORS[h % COLORS.length]}">${esc(ini)}</span>`;
+}
+function renderAta(a, placeholder) {
+  const el = $("#ata");
+  $("#ataLang").textContent = a?.meta?.idioma ? LANG_SHORT[a.meta.idioma] || a.meta.idioma : "";
+  if (!a) {
+    const ph = {
+      wait: ["A ata vem depois da transcrição", live?.kind === "mic" ? "Clique em “Parar e gerar ata” quando a reunião acabar." : "Ela é gerada assim que a transcrição terminar."],
+      gen: ["Gerando a ata…", "O modelo local está lendo a transcrição. Em reuniões longas isso leva alguns minutos."],
+      err: ["Ata não gerada", (live?.error || "Veja o erro acima.") + " A transcrição ficou salva no histórico."],
+      empty: ["Nada para resumir", "Nenhuma fala foi reconhecida no áudio."],
+      cancel: ["Cancelado", "A transcrição parcial ficou salva no histórico."],
+      noata: ["Ainda sem ata", "Escolha o idioma acima e gere a ata desta transcrição."],
+    }[placeholder] || ["Ata", ""];
+    const skel = placeholder === "gen" ? `<div class="skel" style="width:100%;max-width:520px;margin:18px auto 0"><i style="width:60%"></i><i></i><i style="width:85%"></i><i style="width:70%"></i></div>` : "";
+    const btn = placeholder === "noata" ? `<div style="margin-top:14px"><button class="btn primary" id="genBtn">${icon("i-redo")}Gerar ata</button></div>` : "";
+    el.innerHTML = `<div class="empty-state" style="height:100%"><div><div class="ic">${icon("i-doc")}</div><b>${esc(ph[0])}</b>${esc(ph[1])}${btn}${skel}</div></div>`;
+    $("#genBtn")?.addEventListener("click", regen);
+    return;
+  }
+  const T = L[a.meta?.idioma] || L["português"];
+  const isNone = v => !v || [T.nd, T.ni, L["português"].nd, L["português"].ni].includes(v.trim().toLowerCase());
+  const cnt = n => n ? `<span class="n">${n}</span>` : "";
+  const sec = (title, n, body) => `<div class="sec"><h4>${esc(title)}${cnt(n)}</h4>${body}</div>`;
+  const dash = '<span class="dash">—</span>';
+  const meta = a.meta ? [a.meta.data, a.meta.fonte, a.meta.duracao].filter(Boolean).map(m => `<span>${esc(m)}</span>`).join("") : "";
+  let h = `<h2>${esc(a.titulo || "Ata de reunião")}</h2><div class="meta">${meta}</div>`;
+  h += sec(T.resumo, 0, a.resumo ? `<p class="summary">${esc(a.resumo)}</p>` : dash);
+  h += sec(T.acoes, a.acoes?.length, a.acoes?.length ? `<table class="actions"><thead><tr><th>${esc(T.resp)}</th><th>${esc(T.tarefa)}</th><th>${esc(T.prazo)}</th></tr></thead><tbody>${
+    a.acoes.map(x => { const nr = isNone(x.responsavel), np = isNone(x.prazo);
+      return `<tr><td><span class="who ${nr ? "none" : ""}">${avatar(x.responsavel || "", nr)}${esc(x.responsavel || T.nd)}</span></td><td>${esc(x.tarefa)}</td><td><span class="due ${np ? "none" : ""}">${esc(x.prazo || T.nd)}</span></td></tr>` }).join("")
+    }</tbody></table>` : dash);
+  h += sec(T.decisoes, a.decisoes?.length, a.decisoes?.length ? `<ul class="list dec">${a.decisoes.map(d => `<li><span class="ic">${icon("i-check")}</span><span>${esc(d)}</span></li>`).join("")}</ul>` : dash);
+  h += sec(T.topicos, a.topicos?.length, a.topicos?.length ? `<div class="topics">${a.topicos.map(t => `<div class="topic"><b>${esc(t.titulo)}</b><p>${esc(t.resumo)}</p></div>`).join("")}</div>` : dash);
+  h += sec(T.prox, a.proximos_passos?.length, a.proximos_passos?.length ? `<ul class="list next">${a.proximos_passos.map((p, i) => `<li><span class="ic">${i + 1}</span><span>${esc(p)}</span></li>`).join("")}</ul>` : dash);
+  h += sec(T.pend, a.pendencias?.length, a.pendencias?.length ? `<ul class="list pend">${a.pendencias.map(p => `<li><span class="ic">${icon("i-alert")}</span><span>${esc(p)}</span></li>`).join("")}</ul>` : dash);
+  el.innerHTML = h;
+  el.scrollTop = 0;
+}
+
+/* ------------------------------------------------------------------ ações da ata */
+const FILE_LABEL = {"ata.md":"Ata (Markdown)","ata.json":"Ata (JSON)","transcricao.txt":"Transcrição (.txt)","gravacao.wav":"Gravação (.wav)"};
+let current = {id:null, hasAta:false};
+function setActions(id, files, hasAta) {
+  current = {id, hasAta};
+  $("#ataActions").classList.remove("hidden");
+  $("#copyBtn").classList.toggle("hidden", !hasAta);
+  $("#regenBtn").classList.toggle("hidden", !hasAta);
+  $("#dlPop").innerHTML = ["ata.md","ata.json","transcricao.txt","gravacao.wav"].filter(f => files.includes(f)).map(f =>
+    `<a href="/api/files/${encodeURIComponent(id)}/${f}" download>${icon("i-down")}${FILE_LABEL[f]}<small>.${f.split(".").pop()}</small></a>`).join("");
+  updateRegenLabel();
+}
+function updateRegenLabel() { $("#regenTxt").textContent = "Regerar em " + (LANG_SHORT[lang] || lang || "") }
+$("#dlBtn").addEventListener("click", e => { e.stopPropagation(); $("#dlPop").classList.toggle("hidden") });
+document.addEventListener("click", () => $("#dlPop").classList.add("hidden"));
+$("#copyBtn").addEventListener("click", async () => {
+  const md = view.mode === "live" ? live?.md : view.data?.md;
+  if (!md) return;
+  try { await navigator.clipboard.writeText(md); toast("Ata copiada em Markdown.") }
+  catch { toast("Não foi possível copiar.", true) }
+});
+async function regen() {
+  if (!current.id) return;
+  try { await post("/api/jobs/regen", {id: current.id, lang}); view = {mode:"live"} }
+  catch (e) { toast(e.message, true) }
+}
+$("#regenBtn").addEventListener("click", regen);
+
+/* ------------------------------------------------------------------ iniciar jobs */
+$("#newBtn").addEventListener("click", () => { $("#startView").dataset.touched = "1"; showStart() });
+$("#goLive").addEventListener("click", showLive);
+$("#folderBtn").addEventListener("click", () => post("/api/open-folder").catch(e => toast(e.message, true)));
+$("#micSel").addEventListener("change", e => store.set("ma.mic", e.target.value));
+
+$("#recBtn").addEventListener("click", async () => {
+  const device = parseInt($("#micSel").value, 10);
+  if (Number.isNaN(device)) return toast("Selecione um microfone.", true);
+  $("#recBtn").disabled = true;
+  try { await post("/api/jobs/mic", {device, lang}) } catch (e) { toast(e.message, true) }
+  finally { $("#recBtn").disabled = false }
+});
+$("#stopBtn").addEventListener("click", async () => {
+  $("#stopBtn").disabled = true;
+  try { await post("/api/jobs/stop") } catch (e) { toast(e.message, true) }
+  finally { $("#stopBtn").disabled = false }
+});
+$("#cancelBtn").addEventListener("click", () => post("/api/jobs/cancel").catch(e => toast(e.message, true)));
+
+async function sendFile(file, kind) {
+  if (!file) return;
+  if (isBusy()) return toast("Já existe um processamento em andamento.", true);
+  view = {mode:"live"};
+  live = {phase:"uploading", status:`Enviando ${file.name}…`, progress:0, lines:[], kind: kind === "txt" ? "txt" : "file", fonte:file.name};
+  showLive();
+  const path = `/api/jobs/${kind}?name=${encodeURIComponent(file.name)}&lang=${encodeURIComponent(lang)}`;
+  try {
+    await upload(path, file, p => { if (live.phase === "uploading") { live.progress = p; live.status = `Enviando ${file.name}… ${Math.round(p * 100)}%`; renderProgressLive() } });
+  } catch (e) {
+    toast(e.message, true);
+    live = {phase:"idle", status:"", lines:[]};
+    showStart();
+  }
+}
+$("#audioIn").addEventListener("change", e => { sendFile(e.target.files[0], "audio"); e.target.value = "" });
+$("#txtIn").addEventListener("change", e => { sendFile(e.target.files[0], "txt"); e.target.value = "" });
+
+const drop = $("#drop");
+["dragenter","dragover"].forEach(t => document.addEventListener(t, e => { if ($("#startView").classList.contains("hidden")) return; e.preventDefault(); drop.classList.add("drag") }));
+["dragleave","drop"].forEach(t => document.addEventListener(t, e => { e.preventDefault(); if (t === "drop" || !e.relatedTarget) drop.classList.remove("drag") }));
+document.addEventListener("drop", e => {
+  if ($("#startView").classList.contains("hidden")) return;
+  const f = e.dataTransfer?.files?.[0]; if (!f) return;
+  sendFile(f, /\.txt$/i.test(f.name) ? "txt" : "audio");
+});
+
+/* ------------------------------------------------------------------ conexão */
+function connect() {
+  const es = new EventSource("/api/events");
+  es.onopen = () => { $("#srvDot").className = "dot ok"; $("#srvTxt").textContent = "Servidor local conectado" };
+  es.onerror = () => { $("#srvDot").className = "dot bad"; $("#srvTxt").textContent = "Servidor desconectado — reconectando…" };
+  es.onmessage = e => { try { onEvent(JSON.parse(e.data)) } catch (err) { console.error(err) } };
+}
+
+renderLangSeg();
+showStart();
+loadInfo();
+loadHistory();
+connect();
+setInterval(loadInfo, 60000);
+</script>
+</body>
+</html>

@@ -6,3 +6,6 @@ sounddevice>=0.4.6
 numpy
 nvidia-cublas-cu12==12.*
 nvidia-cudnn-cu12==9.*
+# interface web local (web.py)
+fastapi>=0.110
+uvicorn>=0.29
