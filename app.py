@@ -215,10 +215,62 @@ class Transcriber:
         allowed = {l: p for l, p in probs if l in self.langs}
         return max(allowed, key=allowed.get) if allowed else None
 
+    def _lang_runs(self, audio):
+        """Divide o trecho em blocos de idioma único: detecta o idioma em cada região de fala
+        (pausas >= 250 ms) e junta regiões vizinhas do mesmo idioma. Forçar um idioma só num
+        trecho com falas em outro faz o Whisper TRADUZIR em vez de transcrever."""
+        n = len(audio)
+        if len(self.langs) == 1:
+            return [(0, n, self.langs[0])]
+        from faster_whisper.vad import VadOptions, get_speech_timestamps
+
+        try:
+            ts = get_speech_timestamps(audio, VadOptions(
+                min_silence_duration_ms=250, speech_pad_ms=100, min_speech_duration_ms=200))
+        except Exception as e:
+            log.warning("VAD (idiomas) falhou: %s", e)
+            ts = []
+        if len(ts) <= 1:
+            return [(0, n, self._pick_lang(audio))]
+
+        regs = [[t["start"], t["end"], None] for t in ts]
+        for r in regs:  # < 1 s: detecção pouco confiável, herda do vizinho
+            if r[1] - r[0] >= SR:
+                r[2] = self._pick_lang(audio[r[0]:r[1]])
+        last = None
+        for r in regs:
+            last = r[2] = r[2] or last
+        last = None
+        for r in reversed(regs):
+            last = r[2] = r[2] or last
+        if regs[0][2] is None:
+            return [(0, n, self._pick_lang(audio))]
+
+        runs = []
+        for s, e, lang in regs:
+            if runs and runs[-1][2] == lang:
+                runs[-1][1] = e
+            else:
+                runs.append([s, e, lang])
+        # fronteiras no meio do silêncio entre blocos; primeiro/último cobrem as pontas
+        out = []
+        for i, (s, e, lang) in enumerate(runs):
+            a = 0 if i == 0 else (runs[i - 1][1] + s) // 2
+            b = n if i == len(runs) - 1 else (e + runs[i + 1][0]) // 2
+            out.append((a, b, lang))
+        return out
+
     def transcribe_chunk(self, audio, offset):
         if len(audio) < int(SR * 0.4):
             return []
-        lang = self._pick_lang(audio)
+        out = []
+        for a, b, lang in self._lang_runs(audio):
+            out += self._transcribe_run(audio[a:b], offset + a / SR, lang)
+        return out
+
+    def _transcribe_run(self, audio, offset, lang):
+        if len(audio) < int(SR * 0.4):
+            return []
         segs, info = self.model.transcribe(
             audio,
             language=lang,
