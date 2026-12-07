@@ -85,6 +85,16 @@ A barra de status do app deve mostrar `Ollama OK (...)`, e ao transcrever: `Tran
 
 Rede corporativa bloqueando Hugging Face/Ollama? Faça os downloads em outra rede. Os modelos do Ollama ficam em `%USERPROFILE%\.ollama\models` e podem ser copiados entre máquinas.
 
+## Interface web (recomendado)
+
+```powershell
+.\run_web.bat
+```
+
+Abre `http://127.0.0.1:8765` no navegador (só aceita conexões da própria máquina). Grava pelo microfone do PC, aceita áudio e `.txt` por arrastar e soltar, mostra a transcrição ao vivo com filtro por idioma, a ata estruturada (ações, decisões, tópicos), o histórico das reuniões e permite regerar a ata em outro idioma. Os arquivos continuam em `atas\`. Porta configurável em `config.json` (`"web_port"`).
+
+A interface antiga (Tkinter) continua em `app.py` / `run.bat`.
+
 ---
 
 ## Uso
