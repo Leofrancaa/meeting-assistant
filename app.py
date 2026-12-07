@@ -566,25 +566,93 @@ def normalize_ata(d):
     return out
 
 
+ATA_SKELETON = json.dumps({
+    "titulo": "...", "resumo": "...",
+    "topicos": [{"titulo": "...", "resumo": "..."}],
+    "decisoes": ["..."],
+    "acoes": [{"responsavel": "...", "tarefa": "...", "prazo": "..."}],
+    "proximos_passos": ["..."], "pendencias": ["..."],
+}, ensure_ascii=False)
+
+
+def ata_vazia(a):
+    return not (a["titulo"] or a["resumo"] or any(
+        a[k] for k in ("topicos", "decisoes", "acoes", "proximos_passos", "pendencias")))
+
+
+def _parse_ata(text):
+    """Extrai o JSON da resposta (tolera texto/```json em volta e objeto embrulhado {"ata": {...}})."""
+    text = (text or "").strip()
+    i, j = text.find("{"), text.rfind("}")
+    if i < 0 or j <= i:
+        raise ValueError("sem objeto JSON na resposta")
+    d = json.loads(text[i:j + 1])
+    if not isinstance(d, dict):
+        raise ValueError("JSON não é um objeto")
+    d = {str(k).strip().lower(): v for k, v in d.items()}
+    if "titulo" not in d and "resumo" not in d and len(d) == 1 and isinstance(next(iter(d.values())), dict):
+        d = {str(k).strip().lower(): v for k, v in next(iter(d.values())).items()}
+    return normalize_ata(d)
+
+
 def llm_json(cfg, lang, user_msg):
+    """Pede a ata ao Ollama. 'think': false é necessário: o Ollama marca o Qwen3-Instruct como
+    modelo com raciocínio e, sem isso, a resposta estruturada pode vir vazia."""
     msgs = [{"role": "system", "content": system_prompt(lang)}, {"role": "user", "content": user_msg}]
-    last = None
-    for temp in (0.2, 0.0):
-        resp = ollama_request(cfg, "/api/chat", {
+    hint = ("\n\nResponda SOMENTE com um objeto JSON neste formato (preencha tudo a partir da "
+            f"transcrição; listas podem ter vários itens):\n{ATA_SKELETON}")
+    attempts = [  # (format, temperatura, dica de formato no prompt)
+        (ATA_SCHEMA, 0.2, False),
+        ("json", 0.2, True),
+        (None, 0.1, True),
+    ]
+    last, send_think = None, True
+    for fmt, temp, with_hint in attempts:
+        body = {
             "model": cfg["llm_model"],
-            "messages": msgs,
+            "messages": msgs if not with_hint else
+            [msgs[0], {"role": "user", "content": user_msg + hint}],
             "stream": False,
-            "format": ATA_SCHEMA,
             "keep_alive": "2m",
             "options": {"temperature": temp, "num_ctx": cfg["num_ctx"], "num_predict": 3000},
-        })
-        content = resp.get("message", {}).get("content", "")
+        }
+        if fmt is not None:
+            body["format"] = fmt
+        if send_think:
+            body["think"] = False
         try:
-            return normalize_ata(json.loads(content))
-        except (json.JSONDecodeError, AttributeError) as e:
-            last = e
-            log.warning("JSON inválido do LLM: %s | %s", e, content[:500])
-    raise LLMError(f"LLM não retornou JSON válido: {last}")
+            resp = ollama_request(cfg, "/api/chat", body)
+        except LLMError as e:
+            if send_think and "think" in str(e).lower():  # Ollama antigo / modelo sem suporte a 'think'
+                send_think = False
+                body.pop("think", None)
+                resp = ollama_request(cfg, "/api/chat", body)
+            else:
+                raise
+        msg = resp.get("message", {}) or {}
+        content, thinking = msg.get("content", "") or "", msg.get("thinking", "") or ""
+        log.info("LLM format=%s done=%s eval=%s prompt=%s content=%d chars thinking=%d chars | %s",
+                 "schema" if isinstance(fmt, dict) else fmt, resp.get("done_reason"),
+                 resp.get("eval_count"), resp.get("prompt_eval_count"), len(content), len(thinking),
+                 content[:300].replace("\n", " "))
+        if resp.get("done_reason") == "length":
+            last = "resposta cortada (limite de tokens)"
+            continue
+        texts = [t for t in (content, thinking) if t.strip()]
+        if not texts:
+            last = "resposta vazia"
+        for text in texts:
+            try:
+                ata = _parse_ata(text)
+            except (ValueError, json.JSONDecodeError, AttributeError) as e:
+                last = e
+                continue
+            if ata_vazia(ata):
+                last = "a LLM devolveu a ata vazia"
+                continue
+            return ata
+        log.warning("Resposta inútil do LLM (%s): %s", last, (content or thinking)[:500])
+    raise LLMError(f"A LLM não gerou uma ata válida ({last}). Detalhes em meeting_assistant.log.")
 
 
 def chunk_lines(lines, budget):
