@@ -1,0 +1,11 @@
+.venv/
+build/
+dist/
+__pycache__/
+*.pyc
+atas/
+models/
+config.json
+*.log
+*.wav
+*.mp3

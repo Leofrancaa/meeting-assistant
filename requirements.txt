@@ -1,0 +1,8 @@
+faster-whisper==1.2.1
+ctranslate2>=4.5,<5
+# PyAV >=16 removeu um argumento usado pelo faster-whisper 1.2.1 (decode de mp3 quebra)
+av>=11,<16
+sounddevice>=0.4.6
+numpy
+nvidia-cublas-cu12==12.*
+nvidia-cudnn-cu12==9.*
