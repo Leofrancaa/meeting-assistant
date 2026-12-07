@@ -46,25 +46,22 @@ Para rodar sem gerar exe: `.\run.bat`.
 
 Se o notebook tiver internet, **pule este passo**: o app baixa o Whisper sozinho na primeira execução.
 
-Para deixar offline (ou se a rede bloquear o Hugging Face), baixe para a pasta `models\` ao lado do exe:
+Para deixar offline (ou se a rede bloquear o Hugging Face), baixe para `models\` na raiz do repo. Não precisa ativar a venv:
 
 ```powershell
 cd $HOME\Documents\meeting-assistant
-.\.venv\Scripts\Activate.ps1          # venv criada pelo build.bat (já tem huggingface_hub)
-hf download mobiuslabsgmbh/faster-whisper-large-v3-turbo --local-dir dist\MeetingAssistant\models\faster-whisper-large-v3-turbo
+.\.venv\Scripts\python.exe -c "from huggingface_hub import snapshot_download as d; d('mobiuslabsgmbh/faster-whisper-large-v3-turbo', local_dir=r'models\faster-whisper-large-v3-turbo')"
 ```
 
-Se o `hf` não for reconhecido: `huggingface-cli download ...` com os mesmos argumentos.
-
-Usando `run.bat` em vez do exe, troque o destino para `models\faster-whisper-large-v3-turbo` (na raiz do repo).
-
-Alternativa com mais qualidade (mais lenta, ~3 GB, também cabe em 4 GB em int8):
+A `.venv` é criada pelo `build.bat` (rode ele antes). O `build.bat` copia `models\` para `dist\MeetingAssistant\models\`. Se o exe já estiver gerado, copie na mão:
 
 ```powershell
-hf download Systran/faster-whisper-large-v3 --local-dir dist\MeetingAssistant\models\faster-whisper-large-v3
+Copy-Item models dist\MeetingAssistant\ -Recurse -Force
 ```
 
-e no `config.json` (ao lado do exe): `"whisper_model": "large-v3"`.
+Não baixe direto em `dist\`: cada `build.bat` apaga essa pasta.
+
+Alternativa com mais qualidade (mais lenta, ~3 GB, também cabe em 4 GB em int8): troque o repo por `Systran/faster-whisper-large-v3` e o destino por `models\faster-whisper-large-v3`, e no `config.json` (ao lado do exe) use `"whisper_model": "large-v3"`.
 
 ### 4. Checagem rápida
 
@@ -82,8 +79,8 @@ A barra de status do app deve mostrar `Ollama OK (...)`, e ao transcrever: `Tran
 | O quê | Comando | Tamanho |
 |---|---|---|
 | LLM (ata) | `ollama pull hf.co/unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M` | ~2,5 GB |
-| Whisper turbo | automático, ou `hf download mobiuslabsgmbh/faster-whisper-large-v3-turbo --local-dir ...` | ~1,6 GB |
-| Whisper large-v3 (opcional) | `hf download Systran/faster-whisper-large-v3 --local-dir ...` | ~3 GB |
+| Whisper turbo | automático, ou `snapshot_download` do passo 3 | ~1,6 GB |
+| Whisper large-v3 (opcional) | `snapshot_download` com `Systran/faster-whisper-large-v3` | ~3 GB |
 | DLLs CUDA (cuBLAS/cuDNN) | instaladas pelo `build.bat` e empacotadas no exe | ~1,5 GB |
 
 Rede corporativa bloqueando Hugging Face/Ollama? Faça os downloads em outra rede. Os modelos do Ollama ficam em `%USERPROFILE%\.ollama\models` e podem ser copiados entre máquinas.
