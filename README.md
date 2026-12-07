@@ -130,3 +130,20 @@ Saída em `atas\` ao lado do exe: `*_transcricao.txt`, `*_ata.md`, `*_ata.json` 
 - Sem diarização: o responsável só aparece quando o nome é dito ("o Wang fica com…").
 - Troca de idioma no meio da mesma frase tende a sair num idioma só.
 - Logs de erro: `meeting_assistant.log` ao lado do exe.
+
+## Próximos passos
+
+### Identificar quem fala (responsáveis sem nome citado)
+
+Hoje a tarefa só ganha dono quando o nome é dito. A ideia é saber quem disse cada frase, para que "eu abro o chamado" vire "Leo — abrir chamado — hoje".
+
+1. **Diarização** (ex.: pyannote): marcar cada trecho com `SPEAKER_00`, `SPEAKER_01`… e cruzar com as falas do Whisper. A transcrição passa a ter `[tempo] [idioma] [falante] fala`, e a LLM atribui o "eu" ao falante.
+2. **Nomear falantes na interface**: ao fim da reunião, mostrar um trecho de cada `SPEAKER_XX` para o usuário escolher o nome; a ata é regerada com os nomes.
+3. **Cadastro de voz**: cada participante frequente grava 15–20 s uma vez; o app compara a voz de cada falante com o cadastro e preenche o nome automaticamente. Quem não for reconhecido continua como "Falante N" e é nomeado no passo 2.
+4. **Contexto como apoio**: a LLM usa pistas da conversa ("Leo, e o critério?" seguido da resposta) só para confirmar ou sugerir nomes.
+
+Pontos de atenção:
+
+- **VRAM (4 GB)**: rodar em sequência (Whisper → diarização → LLM), descarregando cada modelo antes do próximo; para reuniões curtas a diarização roda na CPU.
+- **Sala com um microfone só**: falas sobrepostas e vozes parecidas reduzem a precisão; um microfone de mesa no centro ajuda.
+- **Reuniões no Teams/Zoom**: a transcrição da plataforma já traz o nome de quem fala e pode ser importada no lugar da diarização.
