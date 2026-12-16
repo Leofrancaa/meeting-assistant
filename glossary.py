@@ -27,6 +27,7 @@ OPC UA
 NR-12 (norma de segurança de máquinas; é uma norma, não um setor nem uma pessoa)
 switch (equipamento de rede) = suíte
 Mech-Mind = MacMind, Mac Mind, MacMai, Mec Mind, Mechmind
+célula de solda (weld cell em inglês, 焊接单元 em chinês)
 # Termos em chinês: dica usada só em falas em chinês. No máximo 12; lista longa piora o resultado.
 参数
 零件
@@ -40,7 +41,8 @@ Mech-Mind = MacMind, Mac Mind, MacMai, Mec Mind, Mechmind
 支架
 """
 # padrões de versões anteriores: se o arquivo nunca foi editado, ganha o padrão novo
-_OLD_DEFAULTS = {"45808322b35e597347b41511990a595ab28e04d5", "a7a51bb65788561499df9ddd4fc6b24bbd0c5fe5"}
+_OLD_DEFAULTS = {"45808322b35e597347b41511990a595ab28e04d5", "a7a51bb65788561499df9ddd4fc6b24bbd0c5fe5",
+                 "b6ca7acf730933538986054dc3bff552aa288be7"}
 
 # Dica + resposta dividem os 448 tokens do Whisper: lista longa demais cortaria o fim das falas.
 MAX_PROMPT_CHARS = 240

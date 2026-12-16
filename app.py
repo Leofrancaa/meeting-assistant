@@ -18,6 +18,7 @@ import queue
 import re
 import sys
 import threading
+import time
 import traceback
 import urllib.error
 import urllib.request
@@ -26,7 +27,9 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+import dates
 import glossary
+from dates import gloss_dates
 from diarize import quiet_cuts
 
 SR = 16000
@@ -443,10 +446,13 @@ def split_speech(audio, max_s):
 # --------------------------------------------------------------------------- Microfone
 class MicRecorder:
     """Captura do microfone com corte por silêncio (energia adaptativa).
-    Cada trecho fechado vai para on_chunk(audio_16k, offset_s); no fim envia None."""
+    Cada trecho fechado vai para on_chunk(audio_16k, offset_s); no fim envia None.
+    loop: sysaudio.Loopback, para somar o som do PC (reunião online). device None = só o som do PC.
+    on_level(mic, pc): volume de cada um, umas 3 vezes por segundo."""
 
-    def __init__(self, device, on_chunk, cfg, wav_path):
+    def __init__(self, device, on_chunk, cfg, wav_path, loop=None, on_level=None):
         self.device = device
+        self.loop, self.on_level, self.mixer = loop, on_level, None
         self.on_chunk = on_chunk
         self.max_s = cfg["mic_max_chunk_s"]
         self.silence_s = cfg["mic_silence_s"]
@@ -461,11 +467,31 @@ class MicRecorder:
     def _cb(self, indata, frames, t, status):
         if status:
             log.info("mic status: %s", status)
-        self.q.put(indata[:, 0].copy())
+        # os dois são lidos no mesmo instante: é o relógio do microfone que manda
+        pc = self.loop.read(int(round(frames * SR / self.in_sr))) if self.loop else None
+        self.q.put((indata[:, 0].copy(), pc))
+
+    def _clock(self):
+        """Sem microfone: o relógio do PC faz o papel dele."""
+        n, t0, sent = SR // 10, time.monotonic(), 0
+        while not self.stop_ev.is_set():
+            time.sleep(max(0.0, t0 + (sent + 1) * 0.1 - time.monotonic()))
+            self.q.put((np.zeros(n, np.float32), self.loop.read(n)))
+            sent += 1
 
     def start(self):
         import sounddevice as sd
 
+        if self.loop:
+            from sysaudio import Mixer
+
+            self.mixer = Mixer()
+            self.loop.start()
+        if self.device is None:
+            threading.Thread(target=self._clock, daemon=True).start()
+            self.thread = threading.Thread(target=self._loop, daemon=True)
+            self.thread.start()
+            return
         try:
             self.stream = sd.InputStream(
                 device=self.device, channels=1, samplerate=SR, dtype="float32",
@@ -485,6 +511,8 @@ class MicRecorder:
 
     def stop(self):
         self.stop_ev.set()
+        if self.loop:
+            self.loop.stop()
         if self.stream is not None:
             try:
                 self.stream.stop()
@@ -500,6 +528,7 @@ class MicRecorder:
         buf, buf_len, buf_peak = [], 0, 0.0
         floor = None  # piso de ruído: cai na hora, sobe devagar (~2x a cada 2 min)
         silent_run = 0.0
+        top, blocks = [0.0, 0.0], 0
 
         def emit(keep=0):
             """Fecha o trecho; keep = nº de blocos finais que ficam para o próximo."""
@@ -527,12 +556,20 @@ class MicRecorder:
         try:
             while not (self.stop_ev.is_set() and self.q.empty()):
                 try:
-                    block = self.q.get(timeout=0.2)
+                    block, pc = self.q.get(timeout=0.2)
                 except queue.Empty:
                     continue
                 block = to_16k(block, self.in_sr)
                 if not len(block):
                     continue
+                if self.on_level:
+                    top = [max(top[0], rms_of(block)), max(top[1], rms_of(pc) if pc is not None and len(pc) else 0.0)]
+                    blocks += 1
+                    if blocks % 3 == 0:
+                        self.on_level(*top)
+                        top = [0.0, 0.0]
+                if pc is not None:
+                    block = self.mixer(block, pc)
                 wav.writeframes((np.clip(block, -1, 1) * 32767).astype("<i2").tobytes())
                 rms = rms_of(block)
                 floor = rms if floor is None else min(floor * 1.0005, max(rms, 1e-5))
@@ -773,72 +810,55 @@ def text_lang(text):
     return "português" if pt > en else "English"
 
 
-# --- dias e datas: traduzidos antes, porque a LLM pequena troca (下星期二 virou segunda)
-_DAYS = {"português": ["segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado", "domingo"],
-         "English": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"],
-         "中文": ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"]}
-_MONTHS = {"português": "janeiro fevereiro março abril maio junho julho agosto setembro outubro novembro dezembro".split(),
-           "English": "January February March April May June July August September October November December".split()}
-_ZH_NUM = {c: i for i, c in enumerate("一二三四五六", 0)} | {"日": 6, "天": 6}
-_ZH_DAY = re.compile(r"(下下|下|这|本|上)?个?(?:星期|周|礼拜)([一二三四五六日天])(之前|以前|前)?")
-_ZH_DATE = re.compile(r"(\d{1,2})月(\d{1,2})[号日]")
-_ZH_PART = re.compile(r"(\d{1,2}|[一二三四五六七八九十])月(初|上旬|中旬|中|底|末|下旬)")
-_EN_DAY = re.compile(r"\b(next |last )?(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b", re.IGNORECASE)
-_PT_DAY = re.compile(r"\b(segunda|terça|quarta|quinta|sexta)-feira\b|\b(sábado|domingo)\b|"
-                     r"(?<=até )(segunda|terça|quarta|quinta|sexta)\b|(?<=na )(segunda|terça|quarta|quinta|sexta)(?= que vem)",
-                     re.IGNORECASE)
+def date_ata(ata, when, lang, old=None, old_when=None):
+    """Põe o dia do calendário nos prazos falados: "Até sexta" -> "Até sexta (18/12/2026)". when = dia da reunião.
+    old: ata antes de uma edição; o que a pessoa escreveu ou apagou à mão não é mexido."""
+    def base(w):
+        try:
+            return datetime.datetime.strptime(str(w)[:10], "%d/%m/%Y").date()
+        except ValueError:
+            return None
+    day, before = base(when), base(old_when)
+    known = {a["prazo"] for a in old["acoes"]} | set(old["proximos_passos"]) if old else set()
+
+    def fix(t):
+        if not day:
+            return t
+        if t in known:  # não foi editado: só muda se a data da reunião mudou e o dia era nosso
+            return dates.annotate(t, day, lang) if before and before != day and dates.annotate(t, before, lang) == t else t
+        if old and (dates.strip(t) != t or t in {dates.strip(k) for k in known}):
+            return t
+        return dates.annotate(t, day, lang)
+    undef = {v for l in LABELS.values() for v in (l["nd"], l["ni"])}
+    return {**ata, "acoes": [{**a, "prazo": a["prazo"] if a["prazo"] in undef else fix(a["prazo"])} for a in ata["acoes"]],
+            "proximos_passos": [fix(t) for t in ata["proximos_passos"]]}
 
 
-def gloss_dates(line, lang):
-    """Acrescenta a tradução do dia ao lado: 下星期二 -> 下星期二 (terça-feira da semana que vem)."""
-    days = _DAYS.get(lang)
-    if not days:
-        return line
-
-    def zh_day(m):
-        d = days[_ZH_NUM[m[2]]]
-        rel = {"下": (" da semana que vem", " of next week"), "下下": (" daqui a duas semanas", " in two weeks"),
-               "上": (" da semana passada", " of last week")}.get(m[1] or "", ("", ""))
-        by = ("até ", "by ")[lang == "English"] if m[3] else ""
-        return f"{m[0]} ({by}{d}{rel[lang == 'English']})"
-
-    if lang != "中文":
-        line = _ZH_DAY.sub(zh_day, line)
-        mon = _MONTHS[lang]
-
-        def zh_date(m):
-            a, b = int(m[1]), int(m[2])
-            if not 1 <= a <= 12:
-                return m[0]
-            return f"{m[0]} ({b} de {mon[a - 1]})" if lang == "português" else f"{m[0]} ({mon[a - 1]} {b})"
-        line = _ZH_DATE.sub(zh_date, line)
-
-        def zh_part(m):
-            a = int(m[1]) if m[1].isdigit() else "一二三四五六七八九十".find(m[1]) + 1
-            if not 1 <= a <= 12:
-                return m[0]
-            part = {"初": ("início", "early"), "上旬": ("início", "early"), "中": ("meados", "mid"), "中旬": ("meados", "mid"),
-                    "底": ("fim", "end of"), "末": ("fim", "end of"), "下旬": ("fim", "late")}[m[2]][lang == "English"]
-            return f"{m[0]} ({part} de {mon[a - 1]})" if lang == "português" else f"{m[0]} ({part} {mon[a - 1]})"
-        line = _ZH_PART.sub(zh_part, line)
-    if lang != "English":
-        line = _EN_DAY.sub(lambda m: f"{m[0]} ({days[_DAYS['English'].index(m[2].capitalize())]})", line)
-    if lang != "português":
-        keys = ["segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo"]
-        line = _PT_DAY.sub(lambda m: f"{m[0]} ({days[keys.index(next(g for g in m.groups() if g).lower())]})", line)
-    return line
+# de onde veio o áudio, no idioma da ata (nome de arquivo fica como está)
+_SOURCES = {"microfone": {"English": "microphone", "中文": "麦克风"},
+            "reunião online": {"English": "online meeting", "中文": "线上会议"}}
 
 
-# siglas que mudam de idioma; a LLM costuma deixar a versão em português
-_TERMS = {"English": {"CLP": "PLC", "CLPs": "PLCs", "TI": "IT"}, "中文": {"CLP": "PLC", "TI": "IT"}}
+def source_label(fonte, lang):
+    return _SOURCES.get(fonte, {}).get(lang, fonte)
+
+
+# siglas que mudam de idioma; a LLM costuma copiar a que ouviu
+_TERMS = {"English": {"CLP": "PLC", "CLPs": "PLCs", "TI": "IT"}, "中文": {"CLP": "PLC", "TI": "IT"}, "português": {"IT": "TI"}}
+
+
+def localize_words(text, lang):
+    table = _TERMS.get(lang)
+    if not table:
+        return text
+    rx = r"(?<![A-Za-z0-9])(" + "|".join(sorted(table, key=len, reverse=True)) + r")(?![A-Za-z0-9])"
+    return re.sub(r"\b([Aa]) (?=IT\b)", r"\1n ", re.sub(rx, lambda m: table[m[1]], text))
 
 
 def localize_terms(ata, lang):
-    table = _TERMS.get(lang)
-    if not table:
+    if lang not in _TERMS:
         return ata
-    rx = re.compile(r"(?<![A-Za-z0-9])(" + "|".join(sorted(table, key=len, reverse=True)) + r")(?![A-Za-z0-9])")
-    fixed = map_text(ata, lambda t: re.sub(r"\b([Aa]) (?=IT\b)", r"\1n ", rx.sub(lambda m: table[m[1]], t)))
+    fixed = map_text(ata, lambda t: localize_words(t, lang))
     return {**fixed, "acoes": [{**a, "responsavel": b["responsavel"]} for a, b in zip(fixed["acoes"], ata["acoes"])]}
 
 
@@ -994,8 +1014,9 @@ def llm_object(cfg, system, user, schema):
             body.pop("think")
             resp = ollama_request(cfg, "/api/chat", body)
         text = (resp.get("message") or {}).get("content") or ""
-        log.info("LLM %s done=%s eval=%s prompt=%s", "/".join(schema["properties"]), resp.get("done_reason"),
-                 resp.get("eval_count"), resp.get("prompt_eval_count"))
+        if list(schema["properties"]) != ["resposta"]:  # conferência frase a frase: encheria o log
+            log.info("LLM %s done=%s eval=%s prompt=%s", "/".join(schema["properties"]), resp.get("done_reason"),
+                     resp.get("eval_count"), resp.get("prompt_eval_count"))
         try:
             d = json.loads(text)
             if isinstance(d, dict):
@@ -1161,7 +1182,7 @@ def render_md(ata, lang, meta):
     L = LABELS.get(lang, LABELS["português"])
     esc = lambda s: (s or "").replace("|", "\\|").replace("\n", " ")
     md = [f"# {ata['titulo'] or 'Ata de reunião'}", ""]
-    md.append(f"*{L['data']}: {meta['data']} · {L['fonte']}: {meta['fonte']} · {L['dur']}: {meta['duracao']}*")
+    md.append(f"*{L['data']}: {meta['data']} · {L['fonte']}: {source_label(meta['fonte'], lang)} · {L['dur']}: {meta['duracao']}*")
     if meta.get("participantes"):
         md += ["", f"**{L['part']}:** " + ", ".join(meta["participantes"])]
     md += ["", f"## {L['resumo']}", ata["resumo"] or "—", ""]
@@ -1426,6 +1447,7 @@ def main():
             ata = generate_ata(lines, self.cfg, lang, self.set_status)
             meta = {"data": datetime.datetime.now().strftime("%d/%m/%Y %H:%M"),
                     "fonte": fonte, "duracao": hms(dur)}
+            ata = date_ata(ata, meta["data"], lang)
             md = render_md(ata, lang, meta)
             with open(base + "_ata.md", "w", encoding="utf-8") as f:
                 f.write(md)

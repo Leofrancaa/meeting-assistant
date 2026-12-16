@@ -23,6 +23,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 import app as core
 import diarize
 import glossary
+import sysaudio
 from app import SR, LABELS, hms, log, safe_name, stamp
 
 WEB_DIR = os.path.join(core.APP_DIR, "web")
@@ -30,7 +31,13 @@ LINE_RE = re.compile(r"^\[(\d+):(\d+):(\d+)\]")
 ID_RE = re.compile(r"^[\w\-. ]+$")
 FILE_KINDS = {"transcricao.txt", "ata.md", "ata.json", "ata.pdf", "gravacao.wav"}
 LABEL_RE = re.compile(r"^Falante \d+$")
+TEXT_RE = re.compile(r"^(\[[\d:]+\]\s*(?:\[[\w-]+\]\s*)?(?:\[[^\]]+\]\s*)?)(.*)$")
 NAME_BAD = re.compile(r"[\[\]\x00-\x1f]")
+
+
+def clean_text(t):
+    """Texto digitado na ata: uma linha só, sem caracteres de controle."""
+    return re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f]", " ", t)).strip()[:6000]
 
 
 class Cancelled(Exception):
@@ -117,6 +124,7 @@ class Runner:
         self.model_dir = os.path.join(core.APP_DIR, "models", "diarizacao")
         self.names_lock = threading.Lock()  # dar nomes x gravar a ata
         self.ata_mid = None  # reunião cuja ata está sendo gerada
+        self.when = {}  # id -> quando a reunião aconteceu (começo da gravação ou data do arquivo)
         self.voices = diarize.Voices(os.path.join(core.APP_DIR, "vozes.json"))
 
     # ---- infra
@@ -158,6 +166,16 @@ class Runner:
     def _internal(self, mid, kind):
         """Arquivos de apoio (falantes.json, falante_N.wav): mesma validação, fora da lista de downloads."""
         return self.path_for(mid, "ata.json")[: -len("ata.json")] + kind
+
+    def _when(self, mid):
+        """dd/mm/aaaa HH:MM da reunião. Sem outra informação, vale a hora que está no id."""
+        if mid not in self.when:
+            m = re.search(r"_(\d{8}_\d{6})$", mid)
+            try:
+                self.when[mid] = datetime.datetime.strptime(m[1], "%Y%m%d_%H%M%S")
+            except (TypeError, ValueError):
+                self.when[mid] = datetime.datetime.now()
+        return self.when[mid].strftime("%d/%m/%Y %H:%M")
 
     def _write(self, path, text):
         with open(path + ".tmp", "w", encoding="utf-8") as f:
@@ -214,8 +232,7 @@ class Runner:
                 d = job.wait(lambda p: self.bus.status("Identificando quem fala…", p), self.cancel.is_set)
                 if d["segs"]:
                     data = self._build_speakers(d, segs, mid, audio)
-                    data["meta"] = {"data": datetime.datetime.now().strftime("%d/%m/%Y %H:%M"),
-                                    "fonte": fonte, "duracao": hms(len(audio) / SR)}
+                    data["meta"] = {"data": self._when(mid), "fonte": fonte, "duracao": hms(len(audio) / SR)}
                     self._save_speakers(mid, data)
                     try:
                         self._repair_langs(tr, audio, data)
@@ -328,6 +345,11 @@ class Runner:
         data = self._load_speakers(mid)
         if not data:
             raise HTTPException(404, "Esta reunião não tem falantes identificados.")
+        jp, ata = self.path_for(mid, "ata.json"), None
+        if os.path.exists(jp):
+            with open(jp, encoding="utf-8") as f:
+                ata = json.load(f)
+        edited = bool(ata and ata["meta"].get("editada"))
         swap, regen = {}, False
         for sp in data["speakers"]:
             if str(sp["id"]) not in names:
@@ -345,13 +367,13 @@ class Runner:
             sp["name"], sp["auto"] = new or None, False
             if LABEL_RE.match(old):
                 swap[old] = new
+            elif edited:  # refazer apagaria o que foi editado à mão: só troca o nome no texto
+                swap[old] = self._label(sp)
             else:  # nome trocado por outro: o nome antigo pode ter sido citado na conversa
                 regen = True
         self._save_speakers(mid, data)
-        jp = self.path_for(mid, "ata.json")
-        if os.path.exists(jp):
-            with open(jp, encoding="utf-8") as f:
-                ata = self._swap_names(json.load(f), swap)
+        if ata:
+            ata = self._swap_names(ata, swap)
             self._participants(ata["meta"], data)
             self._save_ata(mid, ata)
         if self.bus.state["id"] == mid:
@@ -382,11 +404,89 @@ class Runner:
             if self.bus.state["id"] == mid:
                 self.bus.publish({"type": "lines", "lines": self._lines(data), "speakers": self._public(data)})
 
+    def _not_running(self, mid):
+        """Antes da ata, o processamento regrava a transcrição inteira: uma correção feita ali se perderia."""
+        st = self.bus.state
+        if self.busy and st["id"] == mid and st["phase"] not in ("ata", "loaded", "done"):
+            raise HTTPException(409, "Espere terminar a transcrição para corrigir.")
+
+    def edit_line(self, mid, index, text, new):
+        """Corrige o texto de uma fala. Vazio apaga a fala."""
+        new = re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f]", " ", str(new or ""))).strip()[:4000]
+        new = re.sub(r"^\[([^\]]*)\]", r"(\1)", new)  # "[...]" no começo seria lido como nome de quem fala
+        with self.names_lock:
+            self._not_running(mid)
+            data = self._load_speakers(mid)
+            if data:
+                if not 0 <= index < len(data["segs"]) or data["segs"][index]["text"] != text:
+                    raise HTTPException(409, "A transcrição mudou. Abra a reunião de novo.")
+                if not new and len(data["segs"]) == 1:
+                    raise HTTPException(400, "Esta é a única fala da reunião.")
+                if new:
+                    data["segs"][index]["text"] = new
+                else:
+                    del data["segs"][index]
+                    left = {x["spk"] for x in data["segs"]}
+                    data["speakers"] = [sp for sp in data["speakers"] if sp["id"] in left]
+                data["rev"] = data.get("rev", 0) + 1  # se a ata estiver sendo gerada, recomeça com o texto certo
+                self._save_speakers(mid, data)
+                lines = self._lines(data)
+            else:
+                if self.ata_mid == mid:
+                    raise HTTPException(409, "Espere a ata ficar pronta para corrigir.")
+                tp = self.path_for(mid, "transcricao.txt")
+                if not os.path.exists(tp):
+                    raise HTTPException(404, "Reunião não encontrada.")
+                with open(tp, encoding="utf-8") as f:
+                    lines = [ln.rstrip("\n") for ln in f if ln.strip()]
+                m = TEXT_RE.match(lines[index]) if 0 <= index < len(lines) else None
+                if not m or m[2] != text:
+                    raise HTTPException(409, "A transcrição mudou. Abra a reunião de novo.")
+                if not new and len(lines) == 1:
+                    raise HTTPException(400, "Esta é a única fala da reunião.")
+                lines[index:index + 1] = [m[1] + new] if new else []
+                self._write(tp, "".join(ln + "\n" for ln in lines))
+            if self.bus.state["id"] == mid:
+                self.bus.publish({"type": "lines", "lines": lines, "speakers": self._public(data) if data else []})
+
+    def edit_ata(self, mid, new, when):
+        """Grava a ata corrigida à mão (md, json e pdf)."""
+        with self.names_lock:
+            if self.ata_mid == mid:
+                raise HTTPException(409, "A ata está sendo gerada agora. Espere terminar.")
+            try:
+                with open(self.path_for(mid, "ata.json"), encoding="utf-8") as f:
+                    old = json.load(f)
+            except (OSError, ValueError):
+                raise HTTPException(404, "Esta reunião ainda não tem ata.")
+            ata, meta = core.normalize_ata(core.map_text(new, clean_text)), old["meta"]
+            lang = meta.get("idioma", "português")
+            L = LABELS.get(lang, LABELS["português"])
+            ata["topicos"] = [{"titulo": t["titulo"].strip(), "resumo": t["resumo"].strip()} for t in ata["topicos"]
+                              if t["titulo"].strip() or t["resumo"].strip()]
+            ata["acoes"] = [{"responsavel": a["responsavel"] or L["nd"], "tarefa": a["tarefa"], "prazo": a["prazo"] or L["nd"]}
+                            for a in ata["acoes"] if a["tarefa"]]
+            if core.ata_vazia(ata):
+                raise HTTPException(400, "A ata ficou vazia.")
+            before, meta["data"] = meta.get("data"), when or meta.get("data")
+            ata = core.date_ata(ata, meta["data"], lang, core.normalize_ata(old), before)
+            meta["editada"] = True
+            full = {"meta": meta, **ata}
+            md = self._save_ata(mid, full)
+            data = self._load_speakers(mid)
+            if data and data.get("meta"):  # para regerar com a data certa
+                data["meta"]["data"] = meta["data"]
+                self._write(self._internal(mid, "falantes.json"), json.dumps(data, ensure_ascii=False))
+            if self.bus.state["id"] == mid:
+                self.bus.publish({"type": "ata", "ata": full, "md": md, "id": mid})
+
     @staticmethod
     def _swap_names(ata, swap):
         if not swap:
             return ata
-        rx = re.compile("|".join(re.escape(k) + r"(?!\d)" for k in swap))
+        edge = "A-Za-zÀ-ÿ0-9"
+        rx = re.compile("|".join(re.escape(k) + r"(?!\d)" if LABEL_RE.match(k) else rf"(?<![{edge}]){re.escape(k)}(?![{edge}])"
+                                 for k in sorted(swap, key=len, reverse=True)))
         return core.map_text(ata, lambda t: rx.sub(lambda m: swap[m[0]], t))
 
     def _participants(self, meta, data):
@@ -410,10 +510,12 @@ class Runner:
         build_pdf(ata, self.path_for(mid, "ata.pdf"))
 
     # ---- arquivo de áudio
-    def job_file(self, path, display, lang, num=0):
+    def job_file(self, path, display, lang, num=0, when=None):
         from faster_whisper import decode_audio
 
         mid = f"{safe_name(os.path.splitext(display)[0])}_{stamp()}"
+        if when:
+            self.when[mid] = when
         wav, diar = path + ".16k.wav", None
         try:
             self.bus.phase("decoding", id=mid)
@@ -443,17 +545,38 @@ class Runner:
         self.review_or_finish(mid, lines, lang, display, dur)
 
     # ---- microfone
-    def job_mic(self, device, lang, num=0):
+    def _levels(self, online):
+        """Volume ao vivo na tela; avisa se a reunião online estiver muda."""
+        t0, heard = datetime.datetime.now(), [0.0, False]
+
+        def fn(mic, pc):
+            self.bus.publish({"type": "level", "mic": round(mic, 4), "pc": round(pc, 4) if online else None})
+            heard[0] = max(heard[0], pc)
+            if online and not heard[1] and (datetime.datetime.now() - t0).total_seconds() > 45:
+                heard[1] = True
+                if heard[0] < 0.001:
+                    self.warn("Nenhum som do PC em 45 s. Se alguém já falou na reunião, confira se o som sai neste "
+                              "computador e se o dispositivo escolhido é o mesmo da chamada.")
+        return fn
+
+    def warn(self, msg):
+        self.bus.publish({"type": "warn", "msg": msg})
+
+    def job_mic(self, device, lang, num=0, system=None):
+        """system: alto-falante a gravar junto (reunião online), "auto" para todos, None para só o microfone."""
         mid = f"reuniao_{stamp()}"
+        fonte = "reunião online" if system else "microfone"
         self.bus.phase("loading", id=mid)
         tr = core.Transcriber(self.cfg, self.bus.status)
         chunk_q = queue.Queue()
         segs, pending, dur, diar = [], [], 0.0, None
         wav = self.path_for(mid, "gravacao.wav")
         try:
-            self.rec = core.MicRecorder(device, chunk_q.put, self.cfg, wav)
+            loop = sysaudio.Loopback(system, self.warn) if system else None
+            self.rec = core.MicRecorder(device, chunk_q.put, self.cfg, wav, loop, self._levels(bool(system)))
             self.rec.start()
-            self.bus.phase("recording", device=tr.device,
+            self.when[mid] = datetime.datetime.now()
+            self.bus.phase("recording", device=tr.device, online=bool(system),
                            rec_started=datetime.datetime.now().isoformat(timespec="seconds"))
             self.bus.status(f"Whisper em {tr.device} · prévia ao vivo, o texto é revisado quando você parar")
             final = self.cfg.get("final_pass", True)
@@ -491,7 +614,7 @@ class Runner:
                 for n, (audio, off) in enumerate(pending, 1):
                     self.bus.status(f"Completando a transcrição ao vivo {n}/{len(pending)}…")
                     segs += tr.transcribe_chunk(audio, off)
-            lines = self._finish_diar(diar, segs, mid, full, tr, "microfone")
+            lines = self._finish_diar(diar, segs, mid, full, tr, fonte)
         finally:
             if self.rec:
                 self.rec.stop()
@@ -500,7 +623,7 @@ class Runner:
             tr.close()
             del tr
             gc.collect()
-        self.review_or_finish(mid, lines, lang, "microfone", dur)
+        self.review_or_finish(mid, lines, lang, fonte, dur)
 
     def stop_mic(self):
         if not self.rec:
@@ -605,8 +728,7 @@ class Runner:
 
     def _store_ata(self, mid, ata, data, lang, fonte, dur):
         self.ata_mid = None  # dentro do names_lock: daqui em diante, renomear altera o arquivo
-        meta = {"data": datetime.datetime.now().strftime("%d/%m/%Y %H:%M"),
-                "fonte": fonte, "duracao": hms(dur), "idioma": lang, **((data or {}).get("meta") or {})}
+        meta = {"data": self._when(mid), "fonte": fonte, "duracao": hms(dur), "idioma": lang, **((data or {}).get("meta") or {})}
         try:  # regerar a ata não muda a data nem a duração da reunião
             with open(self.path_for(mid, "ata.json"), encoding="utf-8") as f:
                 old = json.load(f).get("meta", {})
@@ -614,6 +736,7 @@ class Runner:
         except (OSError, ValueError):
             pass
         self._participants(meta, data)
+        ata = core.date_ata(ata, meta["data"], lang)  # "até sexta" -> "até sexta (18/12/2026)"
         md = self._save_ata(mid, {"meta": meta, **ata})
         self.bus.publish({"type": "ata", "ata": {"meta": meta, **ata}, "md": md, "id": mid})
         got = core.text_lang(core.ata_text(ata))
@@ -712,6 +835,14 @@ def lang_ok(lang):
     return lang
 
 
+def file_date(ms):
+    try:
+        d = datetime.datetime.fromtimestamp(ms / 1000)
+    except (ValueError, OSError, OverflowError):
+        return None
+    return d if datetime.datetime(2010, 1, 1) < d <= datetime.datetime.now() else None
+
+
 def speakers_ok(n):
     if not isinstance(n, int) or not 0 <= n <= 20:
         raise HTTPException(400, "Número de participantes inválido.")
@@ -732,7 +863,7 @@ def info():
     except Exception as e:
         log.warning("microfones: %s", e)
         mics, default = [], None
-    return {"ollama": {"ok": ok, "msg": msg}, "mics": mics, "default_mic": default,
+    return {"ollama": {"ok": ok, "msg": msg}, "mics": mics, "default_mic": default, "system": sysaudio.status(),
             "languages": list(LABELS), "ata_language": cfg["ata_language"],
             "llm_model": cfg["llm_model"], "whisper_model": cfg["whisper_model"],
             "out_dir": runner.out_dir, "busy": runner.busy}
@@ -777,7 +908,8 @@ async def save_body(request, dest, limit):
 
 
 @api.post("/api/jobs/audio")
-async def job_audio(request: Request, name: str, lang: str, speakers: int = 0):
+async def job_audio(request: Request, name: str, lang: str, speakers: int = 0, modified: float = 0):
+    """modified: data do arquivo (ms), que costuma ser a hora em que a gravação terminou."""
     lang_ok(lang)
     speakers_ok(speakers)
     if runner.busy:
@@ -787,7 +919,7 @@ async def job_audio(request: Request, name: str, lang: str, speakers: int = 0):
     display = os.path.basename(name) or "audio"
     dest = os.path.join(up_dir, f"{stamp()}_{safe_name(display)}")
     await save_body(request, dest, 4 * 1024 ** 3)
-    runner.start("file", display, runner.job_file, dest, display, lang, speakers)
+    runner.start("file", display, runner.job_file, dest, display, lang, speakers, file_date(modified))
     return {"ok": True}
 
 
@@ -808,13 +940,19 @@ async def job_txt(request: Request, name: str, lang: str):
 async def job_mic(request: Request):
     body = await request.json()
     lang = lang_ok(body.get("lang", cfg["ata_language"]))
-    device = body.get("device")
-    if not isinstance(device, int):
+    device, system = body.get("device"), body.get("system")
+    if system is not None:
+        st = await asyncio.to_thread(sysaudio.status)
+        if not st["ok"]:
+            raise HTTPException(400, st["msg"])
+        if system != sysaudio.AUTO and system not in (s["id"] for s in st["speakers"]):
+            raise HTTPException(400, "O alto-falante escolhido não está mais ativo. Recarregue a página.")
+    if not isinstance(device, int) and not (system and device is None):
         raise HTTPException(400, "Selecione um microfone.")
     num = speakers_ok(body.get("speakers", 0))
     if recording.locked():
         raise HTTPException(409, "Espere terminar o cadastro de voz.")
-    runner.start("mic", "microfone", runner.job_mic, device, lang, num)
+    runner.start("mic", "reunião online" if system else "microfone", runner.job_mic, device, lang, num, system)
     return {"ok": True}
 
 
@@ -894,7 +1032,8 @@ async def name_speakers(mid: str, request: Request):
     if not isinstance(names, dict):
         raise HTTPException(400, "Nomes inválidos.")
     regen = await asyncio.to_thread(runner.rename, mid, names, bool(body.get("remember")))
-    return {**runner.meeting(mid), "regen": regen, "generating": runner.ata_mid == mid, "busy": runner.busy}
+    m = runner.meeting(mid)
+    return {**m, "edited": bool(m["ata"] and m["ata"]["meta"].get("editada")), "regen": regen, "generating": runner.ata_mid == mid, "busy": runner.busy}
 
 
 @api.post("/api/meetings/{mid}/line")
@@ -905,6 +1044,30 @@ async def move_line(mid: str, request: Request):
         raise HTTPException(400, "Fala inválida.")
     await asyncio.to_thread(runner.move_line, mid, i, body.get("text"), spk)
     return {**runner.meeting(mid), "generating": runner.ata_mid == mid}
+
+
+@api.post("/api/meetings/{mid}/text")
+async def edit_line(mid: str, request: Request):
+    body = await request.json()
+    if not isinstance(body.get("index"), int) or not isinstance(body.get("new"), str):
+        raise HTTPException(400, "Fala inválida.")
+    await asyncio.to_thread(runner.edit_line, mid, body["index"], body.get("text"), body["new"])
+    return {**runner.meeting(mid), "generating": runner.ata_mid == mid}
+
+
+@api.post("/api/meetings/{mid}/ata")
+async def edit_ata(mid: str, request: Request):
+    body = await request.json()
+    ata, when = body.get("ata"), body.get("data")
+    if not isinstance(ata, dict):
+        raise HTTPException(400, "Ata inválida.")
+    if when:
+        try:
+            when = datetime.datetime.strptime(when, "%Y-%m-%dT%H:%M").strftime("%d/%m/%Y %H:%M")
+        except (TypeError, ValueError):
+            raise HTTPException(400, "Data inválida.")
+    await asyncio.to_thread(runner.edit_ata, mid, ata, when)
+    return runner.meeting(mid)
 
 
 @api.get("/api/meetings/{mid}/clip/{n}")

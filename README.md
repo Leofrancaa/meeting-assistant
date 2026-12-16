@@ -93,6 +93,27 @@ Rede corporativa bloqueando Hugging Face/Ollama? Faça os downloads em outra red
 
 Abre `http://127.0.0.1:8765` no navegador (só aceita conexões da própria máquina). Grava pelo microfone do PC, aceita áudio e `.txt` por arrastar e soltar, mostra a transcrição ao vivo com filtro por idioma, a ata estruturada (ações, decisões, tópicos), o histórico das reuniões (com a lixeira para apagar) e permite regerar a ata em outro idioma. Os arquivos continuam em `atas\`. Porta configurável em `config.json` (`"web_port"`).
 
+### Reunião online (Teams, WeChat, Tencent Meeting…)
+
+Em **Gravar ao vivo**, escolha **Online**: o app grava o seu microfone e o som que sai do computador ao mesmo tempo. Não entra nenhum robô na chamada e funciona com qualquer programa.
+
+- **Som do computador** em *Automático* grava todos os alto-falantes e fones ativos. Se trocar de fone no meio da reunião, ele acompanha.
+- As barras **Microfone** e **Som do PC** mostram se os dois estão chegando. Se o PC ficar mudo por 45 s, aparece um aviso.
+- **Use fone.** Sem fone, o microfone pega de novo a voz dos outros; o app reconhece esse eco e abafa, mas quem falar por cima perde qualidade.
+- O mudo da chamada não vale para o app: com ele ligado, o seu microfone continua sendo gravado aqui. Para gravar só os outros, escolha **Sem microfone**.
+- Avise os participantes que a reunião está sendo gravada.
+
+Só Windows. Quem falou é separado pela voz, como na reunião presencial.
+
+### Corrigir a transcrição e a ata
+
+- **Fala errada**: passe o mouse na fala, clique no lápis, corrija e aperte Enter. "Apagar fala" remove. A ata não muda sozinha: edite nela também ou clique em Regerar.
+- **Ata**: botão **Editar**. Dá para mudar título, data da reunião, resumo, ações, decisões, tópicos, próximos passos e pendências, e acrescentar ou remover itens. Ao salvar, o PDF, o Markdown e o JSON são refeitos. Regerar apaga o que foi editado à mão (o app pergunta antes).
+
+### Prazos com data
+
+"Até sexta" vira `Até sexta (18/12/2026)`, contando a partir do dia da reunião: o começo da gravação ou, em áudio enviado, a data do arquivo. Se a data estiver errada, mude em **Editar** e os prazos são recalculados. Prazo sem dia certo ("semana que vem", "fim da semana", "em 3 dias úteis", "sexta que vem" dito na quarta) fica só com o texto.
+
 ### Quem falou
 
 Ao fim da transcrição, o app separa as vozes e cada fala sai como `[tempo] [idioma] [pessoa] fala`. Quando alguém diz "deixa comigo", a tarefa vai para quem falou, mesmo sem nome citado.
@@ -167,9 +188,14 @@ Saída em `atas\` ao lado do exe: `*_transcricao.txt`, `*_ata.md`, `*_ata.json`,
 5. Ata em etapas (`minutes.py`), por trecho de até `chunk_tokens`:
    - **listas**: ações, decisões, pendências e próximos passos, cada item com a linha de origem;
    - **conferência**: falas como "eu mando…", "I'll…", "我…", "ainda não…" que não viraram item são perguntadas de novo, uma a uma;
-   - **texto**: título, resumo e tópicos a partir da transcrição e das listas; se um número dito não aparecer, é cobrado.
+   - **tópicos**: cada frase diz de que linhas da transcrição saiu;
+   - **checagem**: cada frase é conferida com a transcrição. O que ninguém disse sai; o que foi dito em parte é reescrito só com as linhas de origem. Sigla, número ou item das listas que ficou de fora entra;
+   - **resumo**: as frases mais importantes dos tópicos já conferidos.
 
-   O código decide o que é repetido e quem é o dono ("eu faço" = quem falou). Se uma etapa falhar, usa o modo simples, de uma chamada só.
+   Números, dias da semana, períodos, siglas, dono da tarefa e repetição são decididos por código, não pela LLM. O que foi tirado ou reescrito fica no `meeting_assistant.log`. Se uma etapa falhar, usa o modo simples, de uma chamada só.
+6. `dates.py` põe a data nos prazos falados, também por regra.
+
+Na reunião online, `sysaudio.py` lê o som do PC (WASAPI loopback), nivela com o microfone e abafa o eco antes de tudo isso.
 
 ## Limitações
 

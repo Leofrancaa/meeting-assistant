@@ -16,7 +16,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import (BaseDocTemplate, CondPageBreak, Frame, KeepTogether, PageTemplate, Paragraph,
                                 Spacer, Table, TableStyle)
 
-from app import LABELS
+from app import LABELS, source_label
 
 INK, MUTED, FAINT = HexColor("#111827"), HexColor("#5b6472"), HexColor("#8a93a1")
 ACCENT, SOFT, LINE = HexColor("#4338ca"), HexColor("#f5f6fa"), HexColor("#dfe3ea")
@@ -85,7 +85,7 @@ def build_pdf(ata, dest):
     story = [P(kicker.upper(), 8, ACCENT, True, spaceAfter=3),
              P(ata.get("titulo") or kicker, 20, INK, True, 1.25, spaceAfter=9)]
 
-    cells = [(L["data"], meta.get("data")), (L["dur"], meta.get("duracao")), (L["fonte"], meta.get("fonte"))]
+    cells = [(L["data"], meta.get("data")), (L["dur"], meta.get("duracao")), (L["fonte"], source_label(meta.get("fonte"), lang))]
     cells = [[P(k, 7.5, FAINT, True), P(v, 9.5)] for k, v in cells if v]
     if cells:
         story.append(Table([cells], colWidths=[W * x for x in (.28, .2, .52)[:len(cells)]], style=TableStyle([
@@ -100,7 +100,11 @@ def build_pdf(ata, dest):
         """Título nunca fica sozinho no fim da página."""
         if not items:
             return
-        story.extend([CondPageBreak(30 * mm), P(title, 12.5, ACCENT, True, 1.3, spaceBefore=12, spaceAfter=6), *items])
+        head = P(title, 12.5, ACCENT, True, 1.3, spaceBefore=12, spaceAfter=6)
+        if isinstance(items[0], list):  # tópicos: cada um inteiro na página, o primeiro junto com o título da seção
+            story.extend([KeepTogether([head, *items[0]]), *map(KeepTogether, items[1:])])
+        else:
+            story.extend([CondPageBreak(30 * mm), head, *items])
 
     def bullets(xs, numbered=False):
         out = []
@@ -114,13 +118,18 @@ def build_pdf(ata, dest):
     if ata.get("resumo"):
         section(L["resumo"], [P(ata["resumo"], 10.5, lead=1.6)])
 
+    def due(t):
+        """"Até sexta (18/12/2026)": a data vai na linha de baixo."""
+        m = re.match(r"^(.*?)\s*[(（]([^()（）]*\d{4}[^()（）]*)[)）]$", t)
+        return [P(m[1], 9.5, lead=1.4), P(m[2], 8.5, MUTED, lead=1.4)] if m and m[1] else P(t, 9.5, lead=1.4)
+
     if ata.get("acoes"):
         rows = [[P(L[k], 8.5, MUTED, True) for k in ("resp", "tarefa", "prazo")]]
         for a in ata["acoes"]:
             r, p = (a.get("responsavel") or "").strip(), (a.get("prazo") or "").strip()
             nr, np_ = r.lower() in none, p.lower() in none
             rows.append([P(r or L["nd"], 9.5, FAINT if nr else INK, not nr, 1.4), P(a.get("tarefa"), 9.5, lead=1.4),
-                         P(p or L["nd"], 9.5, FAINT if np_ else INK, lead=1.4)])
+                         due(p) if not np_ else P(p or L["nd"], 9.5, FAINT, lead=1.4)])
         section(L["acoes"], [Table(rows, colWidths=[W * .24, W * .53, W * .23], repeatRows=1, style=TableStyle([
             ("BACKGROUND", (0, 0), (-1, 0), SOFT), ("LINEBELOW", (0, 0), (-1, -1), .6, LINE),
             ("LINEABOVE", (0, 0), (-1, 0), .6, LINE), ("VALIGN", (0, 0), (-1, -1), "TOP"),
@@ -128,8 +137,8 @@ def build_pdf(ata, dest):
             ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 6)]))])
 
     section(L["decisoes"], bullets(ata.get("decisoes") or []))
-    section(L["topicos"], [KeepTogether([P(t.get("titulo"), 10.5, b=True, lead=1.4, spaceAfter=1),
-                                         P(t.get("resumo"), 10, MUTED, spaceAfter=7)]) for t in ata.get("topicos") or []])
+    section(L["topicos"], [[P(t.get("titulo"), 10.5, b=True, lead=1.4, spaceAfter=1), P(t.get("resumo"), 10, MUTED, spaceAfter=7)]
+                           for t in ata.get("topicos") or []])
     section(L["prox"], bullets(ata.get("proximos_passos") or [], True))
     section(L["pend"], bullets(ata.get("pendencias") or []))
 

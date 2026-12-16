@@ -3,6 +3,8 @@ ctranslate2>=4.5,<5
 # PyAV >=16 removeu um argumento usado pelo faster-whisper 1.2.1 (decode de mp3 quebra)
 av>=11,<16
 sounddevice>=0.4.6
+# som do PC em reunião online (sysaudio.py)
+soundcard>=0.4.6; sys_platform == "win32"
 numpy
 nvidia-cublas-cu12==12.*
 nvidia-cudnn-cu12==9.*

@@ -1,15 +1,20 @@
-"""Ata em etapas, para um modelo pequeno não deixar nada de fora.
+"""Ata em etapas, para um modelo pequeno não deixar nada de fora nem inventar.
 
-1. listas   : ações, decisões, pendências e próximos passos, cada item com as linhas de onde saiu
+1. listas     : ações, decisões, pendências e próximos passos, cada item com as linhas de onde saiu
 2. conferência: linhas com "eu mando…", "I'll…", "我…", "precisa…" que não viraram ação são perguntadas uma a uma
-3. texto    : título, resumo e tópicos, escritos a partir da transcrição + listas já conferidas
+3. tópicos    : cada frase diz de que linhas saiu
+4. checagem   : frase por frase: foi dito, foi dito em parte ou é invenção? Invenção sai; "em parte" é reescrita
+                só com as linhas dela; sigla, número ou item das listas que não apareceu entra
+5. resumo     : as frases mais importantes dos tópicos já checados; a LLM só escolhe o título
 
-O código (não a LLM) decide o que é repetido e quem é o dono: se a pessoa disse "eu", é quem falou.
+O código (não a LLM) decide o que é repetido e quem é o dono, e confere números, dias da semana e siglas.
 Prompts ajustados com o Qwen3-4B-Instruct real em duas reuniões de teste trilíngues.
 """
 import re
+import unicodedata
 
 import app as core
+import dates
 from app import CJK_RE, IN_LANG, LABELS, log
 
 NAME = {"português": "português", "English": "English", "中文": "简体中文"}
@@ -20,6 +25,9 @@ COMMIT_RE = re.compile(
     r"\beu (?:vou|fico|já|também |mesmo )?\s*(?!(?:acho|sei|não|nao|concordo|penso|queria|quero|tenho|entendi|vi|"
     r"estou|tô|era|fui|falei|disse|gostaria|preciso saber)\b)\w+(?:o|ou|r|ei)\b|\bvou \w+r\b|deixa comigo|deixe comigo|"
     r"pode deixar|me comprometo|"
+    # "Tá, peço pro Senai", "Confiro.", "Falo com eles hoje": sem o "eu"
+    r"(?:^|[.,;!?]\s+)(?:peço|falo|mando|envio|confiro|separo|faço|vejo|ligo|trago|preparo|abro|troco|ajusto|reviso|atualizo|"
+    r"passo|cuido|resolvo|verifico|marco|agendo|testo|levo|busco|monto|cobro|aviso|chamo|converso|respondo|compro|instalo)\b|"
     r"\bI(?:'ll|’ll| will| can|'m going to| am going to)\b|\blet me (?!see|know)|"
     r"我(?!们|觉得|认为|建议|看了|查了|没有|没|不|想知道|已经|知道|同意)", re.IGNORECASE)
 # algo precisa ser feito, sem dizer quem (metas como "precisa ficar abaixo de 1%" não contam)
@@ -32,9 +40,11 @@ OPEN_RE = re.compile(
     r"\bainda não\b|\bnão (?:aprov|sei|cheg|confirm|defin)\w*|\bfaltam?\b|\bpendente|\bem aberto\b|\bdepende|\baguard|"
     r"\besperando\b|\bnot (?:yet|sure|approved|confirmed)\b|\b(?:haven't|hasn't|don't know|pending|waiting|depends)\b|"
     r"还没|没到|没有到|不知道|不确定|还在等|可能要", re.IGNORECASE)
-NUM_RE = re.compile(r"(?<![A-Za-z\d])(?<![A-Za-z]-)\d+(?:[.,]\d+)*%?")  # não pega NR-12, D15
-STOP = {"para", "pelo", "pela", "pelos", "pelas", "sobre", "ainda", "antes", "após", "apos", "depois", "quando",
-        "with", "from", "that", "this", "after", "befor", "when", "into", "which", "final", "será", "sera"}
+PROBLEM_RE = re.compile(
+    r"\b(?:problem|falh|perd(?:eu|a)|rejeit|atras|parou|parando|linha parada|queb|erro|defeito|reclam|abaixo d|acima d|risco|"
+    r"issue|fail|lost|reject|delay|stopp|broke|error|defect|complain|below|above|risk)|问题|故障|丢失|误判|停线|延迟|低于|高于|报废", re.IGNORECASE)
+STOP = {"para", "pelo", "pela", "pelos", "pelas", "sobre", "ainda", "antes", "apos", "depois", "quando",
+        "with", "from", "that", "this", "after", "befor", "when", "into", "which", "final", "sera"}
 
 
 # --------------------------------------------------------------------------- prompts
@@ -63,20 +73,56 @@ Não invente nada.
 """
 
 
-def text_prompt(lang, gloss):
+def topics_prompt(lang, gloss, must):
     g = f"- Siglas: {gloss}.\n" if gloss else ""
-    return f"""Você escreve o texto da ata de uma reunião em {NAME.get(lang, lang)}. Recebe a transcrição numerada ([quem fala] fala, misturando português, inglês e chinês) e as listas já conferidas de ações, decisões e pendências.
-Escreva:
-- titulo: curto, com o assunto principal.
-- resumo: 3 a 6 frases com o que foi tratado e o que ficou combinado.
-- topicos: um por assunto discutido, na ordem da reunião, SEM deixar nenhum assunto de fora. Em cada um, 2 a 4 frases: o que foi dito e por quem, números, causa e o que ficou combinado.
+    m = f"- Precisam aparecer nas frases, escritos assim: {must}.\n" if must else ""
+    return f"""Você escreve os tópicos da ata de uma reunião em {NAME.get(lang, lang)}. Recebe a transcrição numerada ([quem fala] fala, misturando português, inglês e chinês) e as listas já conferidas de ações, decisões e pendências.
+Faça um tópico por assunto discutido, na ordem da reunião, SEM deixar nenhum assunto de fora. Problema, causa e solução do mesmo assunto ficam no mesmo tópico. Cada tópico tem:
+- titulo: curto, o assunto.
+- frases: 1 a 4 frases corridas, em terceira pessoa, que contam o assunto para quem não estava lá: o problema e seus números, a causa, o que ficou combinado e com quem. Em cada frase:
+  - linhas: as linhas da transcrição que ela resume. Uma frase pode juntar várias linhas.
+  - texto: a frase, só com o que foi dito nessas linhas.
 Regras:
-- Números, medidas, períodos e datas exatamente como na transcrição ("two weeks" é duas semanas, não dois dias).
+- Ata não é tradução da conversa: pule cumprimento, pergunta já respondida, "concordo" e "obrigado".
+- Números, medidas, períodos e datas exatamente como na transcrição; se houver a tradução entre parênteses, use-a. Valor e meta separados: "ficou em 82%, abaixo da meta de 90%".
+- Só diga que uma coisa causou outra se alguém disse isso.
+- As ações da lista ainda NÃO foram feitas: escreva no futuro ("eu abro o chamado hoje" = "Leo vai abrir o chamado hoje", nunca "abriu").
 - Não contradiga as listas. Quem propôs não é necessariamente quem vai fazer.
-- O que ainda será feito fica no futuro ("eu abro o chamado hoje" = vai abrir o chamado).
-- Todo número dito na reunião precisa aparecer em algum tópico.
-- Não invente causa, ligação ou conclusão que ninguém disse.
-{g}"""
+- "Não sei" quer dizer que a pessoa não sabe.
+- Nada de frase sobre importância, consequência ou previsão que ninguém disse.
+{g}{m}"""
+
+
+def rewrite_prompt(lang, num):
+    return f"""Você escreve a ata de uma reunião em {NAME.get(lang, lang)} a partir da transcrição abaixo ([quem fala] fala, em português, inglês e chinês).
+TRANSCRIÇÃO
+{num}
+
+Recebe números de linhas e escreve UMA frase corrida, em terceira pessoa, juntando o que foi dito nelas: fatos, números, quem faz o quê e prazo.
+- Só o que está nessas linhas. Sem comentário de importância, consequência ou previsão.
+- O que a pessoa ainda vai fazer fica no futuro. Só diga que alguém vai fazer algo se a própria pessoa assumiu; quem pede ou reclama não é quem vai fazer.
+- "Não sei" quer dizer que a pessoa não sabe.
+- Valor e meta separados: "ficou em 82%, abaixo da meta de 90%".
+- Pule cumprimento, pergunta já respondida e "concordo"."""
+
+
+def judge_prompt(num):
+    """Uma frase por vez, resposta fechada: foi o único jeito em que o modelo de 4B acertou o que é invenção.
+    (pedir "o trecho que ninguém disse" faz ele inventar comentários; conferir todas juntas, ele só numera.)"""
+    return f"""Você confere a ata de uma reunião contra a transcrição abaixo ([quem fala] fala, em português, inglês e chinês).
+TRANSCRIÇÃO
+{num}
+
+Recebe UMA frase da ata e responde se alguém disse aquilo na reunião.
+- "dito": o conteúdo da frase está na transcrição, mesmo com outras palavras ou traduzido.
+- "parte": uma parte está na transcrição, mas a frase acrescenta algo que ninguém disse.
+- "inventado": ninguém disse aquilo (comentário de importância, consequência, previsão, tarefa ou prazo que não existe)."""
+
+
+def title_prompt(lang):
+    return f"""Você dá o título da ata de uma reunião em {NAME.get(lang, lang)}. Recebe os assuntos e o resumo.
+- titulo: até 12 palavras, com os 2 ou 3 assuntos principais. Não diga que algo foi resolvido ou aprovado. Sem "reunião", "resumo" nem "ações".
+"""
 
 
 def _obj(props):
@@ -90,14 +136,33 @@ LISTS_SCHEMA = _obj({
     "decisoes": _ITEM, "pendencias": _ITEM, "proximos_passos": _ITEM})
 CHECK_SCHEMA = _obj({"linhas": {"type": "array", "items": _obj({"n": {"type": "integer"}, "tarefa": _STR, "prazo": _STR,
                                                              "pendencia": _STR})}})
-TEXT_SCHEMA = _obj({"titulo": _STR, "resumo": _STR,
-                    "topicos": {"type": "array", "items": _obj({"titulo": _STR, "resumo": _STR})}})
-SUM_SCHEMA = _obj({"titulo": _STR, "resumo": _STR})
+TOPICS_SCHEMA = _obj({"topicos": {"type": "array", "items": _obj({
+    "titulo": _STR, "frases": {"type": "array", "items": _obj({"linhas": _INTS, "texto": _STR})}})}})
+TITLE_SCHEMA = _obj({"titulo": _STR})
+JUDGE_SCHEMA = _obj({"resposta": {"type": "string", "enum": ["dito", "parte", "inventado"]}})
+REWRITE_SCHEMA = _obj({"frase": _STR, "titulo": _STR})
 
 
 # --------------------------------------------------------------------------- comparação de textos
+def plain(t):
+    return "".join(c for c in unicodedata.normalize("NFD", t) if unicodedata.category(c) != "Mn")
+
+
+def accents(text, vocab):
+    """O modelo às vezes escreve "aprovacao da protecao": devolve os acentos usando as palavras da própria reunião."""
+    table = {}
+    for w in re.findall(r"[^\W\d_]{4,}", vocab.lower()):
+        table.setdefault(plain(w), set()).add(w)
+
+    def fn(m):
+        v = table.get(m[0].lower(), ())
+        return m[0] if len(v) != 1 else (lambda w: w.capitalize() if m[0][0].isupper() else w)(next(iter(v)))
+    return re.sub(r"[A-Za-z]{4,}", fn, text)
+
+
 def stems(t):
-    """Radicais das palavras (5 letras) + números + pares de ideogramas."""
+    """Radicais das palavras (5 letras, sem acento) + números + pares de ideogramas."""
+    t = plain(t) if not CJK_RE.search(t) else t
     words = {w[:5] for w in re.findall(r"[^\W\d_]{4,}", t.lower()) if not CJK_RE.search(w)} - STOP
     zh = {t[i:i + 2] for i in range(len(t) - 1) if CJK_RE.match(t[i]) and CJK_RE.match(t[i + 1])}
     return words | zh | set(re.findall(r"\d{2,}", t))
@@ -115,6 +180,63 @@ def cap(t):
     return t[:1].upper() + t[1:]
 
 
+_ABBR_RE = re.compile(r"(?:\b(?:Mr|Mrs|Ms|Dr|Dra|Sr|Sra|St|No|Nº|vs|etc|approx|aprox|fig|pg|p|ex|e\.g|i\.e|Eng|Prof)|\b[A-Z])\.$")
+
+
+def sentences(t):
+    """Separa em frases, sem cortar em "Mr. Zaxt", 98.5 ou "vs. 90%"."""
+    out = []
+    for x in re.split(r"(?<=[.!?;])\s+|(?<=[。！？；])", re.sub(r"\s+", " ", str(t or "")).strip()):
+        if out and _ABBR_RE.search(out[-1]):
+            out[-1] += " " + x
+        elif x.strip(" ;."):
+            out.append(x.strip())
+    return out
+
+
+_SCALE = {"mil": 1000, "k": 1000, "thousand": 1000, "千": 1000, "万": 10000, "milhão": 10 ** 6, "milhões": 10 ** 6, "million": 10 ** 6}
+_NUMS = re.compile(r"(?<![A-Za-z\d])(?<![A-Za-z]-)(\d+(?:[.,]\d+)*)\s*(%|％|mil\b|k\b|thousand\b|milh(?:ão|ões)\b|million\b|千|万)?", re.IGNORECASE)
+_DATES = re.compile(r"\d+月\d*[日号]?|\d{1,2}[日号]|\bdias? \d+(?:(?:,| e| a| ou) \d+)*|\b\d+ de [a-zç]+ro\b|\b\d+ de (?:mar[çc]o|abril|maio|junho|julho|agosto)\b|"
+                    r"\b(?:" + "|".join(dates.MONTHS["English"]) + r")\b \d+|\b\d+(?:st|nd|rd|th)\b|\b\d{1,2}[:h]\d{0,2}\b|\d+/\d+(?:/\d+)?",
+                    re.IGNORECASE)
+
+
+def nums(t):
+    """Números citados, com a mesma escrita em qualquer idioma: 98,5% = 98.5%, 5 mil = 5000 = 5.000. Datas não contam."""
+    out = set()
+    for m in _NUMS.finditer(_DATES.sub(" ", t)):
+        n, unit = m[1], (m[2] or "").lower()
+        if re.fullmatch(r"\d{1,3}(?:[.,]\d{3})+", n) and unit not in ("%", "％"):
+            n = re.sub(r"[.,]", "", n)
+        try:
+            v = float(n.replace(",", ".")) * _SCALE.get(unit, 1)
+        except ValueError:
+            continue
+        out.add(f"{v:g}" + ("%" if unit in ("%", "％") else ""))
+    return out
+
+
+ACR_RE = re.compile(r"(?<![A-Za-z0-9])[A-Z]{2,}[A-Z0-9]*(?:-\d+)?(?![A-Za-z0-9])")
+NOT_ACR = {"OK", "AM", "PM", "TV"}
+# "ficou em 82% abaixo da meta de 90%" se lê como 82 pontos abaixo
+TARGET_RE = re.compile(r"(\d%) (?=(?:abaixo|acima|below|above|under|over) (?:d[aoe]s?|the|its|their|a|o)\b[^.,;]{0,20}\d)")
+CAUSE_RE = re.compile(r"\s*,?\s+(?:devido a|por causa d|due to|because|causando|causing|leading to|levando a).*$|[，,]?(?:由于|导致).*$", re.IGNORECASE)
+FUTURE_RE = re.compile(r"\b(?:vai|vão|will|irá)\b|\b[a-zà-ÿ]{3,}r(?:á|ão)\b|将|会", re.IGNORECASE)
+RESOLVED_RE = re.compile(r"\b(?:resolv|solucion|corrigid|fixed|resolution|solved)|解决", re.IGNORECASE)
+EN_PAST = {"send": "sent", "make": "made", "run": "ran", "get": "got", "take": "took", "write": "wrote", "do": "did", "bring": "brought",
+           "give": "gave", "buy": "bought", "find": "found", "set": "set", "put": "put", "speak": "spoke", "hold": "held", "keep": "kept"}
+
+
+def done_form(verb, lang):
+    """Verbo no infinitivo -> como sairia se já tivesse sido feito: abrir -> abriu, open -> opened."""
+    v = verb.lower()
+    if lang == "português" and re.fullmatch(r"[a-zà-ÿ]+[aei]r", v):
+        return v[:-2] + {"a": "ou", "e": "eu", "i": "iu"}[v[-2]]
+    if lang == "English" and re.fullmatch(r"[a-z]{2,}", v):
+        return EN_PAST.get(v) or (v + "d" if v.endswith("e") else v[:-1] + "ied" if re.search(r"[^aeiou]y$", v) else v + "ed")
+    return None
+
+
 # --------------------------------------------------------------------------- etapas
 class Minutes:
     def __init__(self, cfg, lang, status):
@@ -123,8 +245,9 @@ class Minutes:
         self.end = "\n" + IN_LANG.get(lang, IN_LANG["português"])
         self.undef = {v.lower() for l in LABELS.values() for v in (l["nd"], l["ni"])} | {"", "?", "-", "n/a", "none"}
 
-    def ask(self, system, user, schema):
-        return core.llm_object(self.cfg, system + self.end, user + "\n" + self.end, schema)
+    def ask(self, system, user, schema, lang=True):
+        end = self.end if lang else ""
+        return core.llm_object(self.cfg, system + end, user + ("\n" + end if end else ""), schema)
 
     def val(self, v):
         v = re.sub(r"\s+", " ", str(v or "")).strip()
@@ -140,7 +263,7 @@ class Minutes:
         for x in d.get("acoes") or []:
             if cap(x.get("tarefa")):
                 acts.append({"responsavel": self.val(x.get("responsavel")), "tarefa": cap(x["tarefa"]),
-                             "prazo": self.val(x.get("prazo")), "linhas": ref(x)})
+                             "prazo": self.due(x.get("prazo"), ref(x), rows, first), "linhas": ref(x)})
         names = list(dict.fromkeys(w for w, _ in rows))
         for a in acts:  # disse "eu…" numa linha só: o dono é quem falou
             if len(a["linhas"]) == 1:
@@ -153,6 +276,26 @@ class Minutes:
         items["proximos_passos"] = [x for x in items["proximos_passos"] if x[1]]
         self.check(rows, first, num, names, acts, items["pendencias"])
         return num, acts, items
+
+    def due(self, text, lines, rows, first):
+        """Prazo só com dia que foi dito: "amanhã (segunda-feira)" perde o parêntese inventado, "até quinta" volta a ser sexta."""
+        text, raw = self.val(text), " ".join(t for _, t in rows)
+        if text == self.L["nd"]:
+            return text
+        said = set().union(*(dates.weekdays(rows[i - first][1]) for i in lines)) if lines else dates.weekdays(raw)
+        extra = lambda t: dates.weekdays(t) - said
+        if extra(text):
+            text = re.sub(r"\s*[(（][^()（）]*[)）]", lambda m: "" if extra(m[0]) else m[0], text).strip() or text
+        odd = extra(text)
+        if odd and len(said) == 1 and len(odd) == 1:
+            text = dates.swap_weekday(text, odd.pop(), next(iter(said)), self.lang)
+        elif odd - dates.weekdays(raw):
+            log.info("Prazo que ninguém disse: %s", text)
+            return self.L["nd"]
+        if set(re.findall(r"\d+", text)) - set(re.findall(r"\d+", raw)):
+            log.info("Prazo que ninguém disse: %s", text)
+            return self.L["nd"]
+        return text
 
     @staticmethod
     def cited(names, who, text):
@@ -194,9 +337,9 @@ class Minutes:
                 owner = who if COMMIT_RE.search(text) else cited[0] if len(cited) == 1 else nd
                 if owner == nd and (not NEED_RE.search(text) or any(same(task, t, 0.5) for t, _ in pend)):
                     continue  # sem dono e sem "precisa": é só a pendência com outras palavras
-                self.add(acts, {"responsavel": owner, "tarefa": task, "prazo": self.val(x.get("prazo")), "linhas": [n]})
+                self.add(acts, {"responsavel": owner, "tarefa": task, "prazo": self.due(x.get("prazo"), [n], rows, first), "linhas": [n]})
 
-    def add(self, acts, new):
+    def add(self, acts, new, quiet=False):
         """Junta à lista; se já existe, só completa dono e prazo que faltavam."""
         nd = self.L["nd"]
         for a in acts:
@@ -207,39 +350,267 @@ class Minutes:
                         a[k] = new[k]
                 a["linhas"] = sorted(set(a["linhas"] + new["linhas"]))
                 return
-        log.info("Ação incluída: %s | %s | %s", new["responsavel"], new["tarefa"], new["prazo"])
+        if not quiet:
+            log.info("Ação incluída: %s | %s | %s", new["responsavel"], new["tarefa"], new["prazo"])
         acts.append(new)
 
-    @staticmethod
-    def topics(d):
-        return [{"titulo": cap(t.get("titulo")), "resumo": cap(t.get("resumo"))} for t in d.get("topicos") or []
-                if cap(t.get("resumo"))]
+    # ------------------------------------------------------------------ tópicos
+    def local(self, t):
+        """Sigla como deve sair neste idioma (CLP vira PLC na ata em inglês)."""
+        t = core.localize_words(str(t or ""), self.lang)
+        return re.sub(r"(?<![A-Za-z0-9])PLC(?=s?(?![A-Za-z0-9]))", "CLP", t) if self.clp else t
 
-    def missing_facts(self, rows, first, topics, acts):
-        """Números ditos na reunião que não aparecem no texto: pede um tópico só para essas linhas."""
-        key = lambda n: re.sub(r"[.,%]", "", n)
-        text = [t["titulo"] + " " + t["resumo"] for t in topics] + [a["tarefa"] + " " + a["prazo"] for a in acts]
-        have = {key(n) for t in text for n in NUM_RE.findall(t)}
-        lost = [i for i, (_, t) in enumerate(rows, first)
-                if any((len(key(n)) >= 2 or "%" in n) and key(n) not in have for n in NUM_RE.findall(re.sub(r"\([^)]*\)", "", t)))
-                and not re.search(r"\d+月\d+", t)]
-        if not lost:
-            return []
-        lost = lost[:8]
-        text = "\n".join(f"{i}. [{rows[i - first][0]}] {rows[i - first][1]}" for i in lost)
-        log.info("Números fora do texto nas linhas %s", lost)
-        try:
-            d = self.ask(
-                "Os tópicos de uma ata deixaram de fora dados das linhas abaixo. Escreva os tópicos que faltam em "
-                f"{NAME.get(self.lang, self.lang)}: um por assunto, com titulo curto e resumo de 1 ou 2 frases, usando só "
-                "o que está nessas linhas, com todos os números. Não invente nada.\n", "LINHAS\n" + text,
-                _obj({"topicos": TEXT_SCHEMA["properties"]["topicos"]}))
-        except core.LLMError:
-            return []
-        return self.topics(d)
+    def facts(self, text):
+        """O que a ata não pode perder nem trocar: siglas, nomes do glossário e números."""
+        text = self.local(re.sub(r"\([^)]*\)", "", text))
+        terms = {t for t in self.terms if re.search(rf"(?<![A-Za-z0-9]){re.escape(t)}(?![A-Za-z0-9])", text)}
+        acr = {a for a in ACR_RE.findall(text) if a not in NOT_ACR and a not in self.names}
+        acr = {a for a in acr if not any(a != t and a in re.split(r"[\s-]", t) for t in terms)}
+        return terms | acr, {n for n in nums(text) if len(re.sub(r"\D", "", n)) >= 2 or "%" in n}
+
+    def written(self, f):
+        """98.5% -> 98,5% em português; milhar como foi dito."""
+        f = self.shown.get(f, f)
+        return re.sub(r"(?<=\d)\.(?=\d{1,2}(?!\d))", ",", f) if self.lang == "português" else f
+
+    def judge(self, system, text):
+        return self.ask(system, "FRASE: " + text, JUDGE_SCHEMA, lang=False).get("resposta")
+
+    def tidy(self, text, acts):
+        """Consertos que não precisam da LLM: valor x meta e ação futura escrita como já feita."""
+        text = TARGET_RE.sub(r"\1, ", cap(self.local(text)))
+        if self.lang == "português":  # "nos últimos duas semanas"
+            text = re.sub(r"\b([nd]|pel)?os últimos (\w+) (semanas|horas)\b",
+                          lambda m: f"{m[1] or ''}as últimas {'duas' if m[2] == 'dois' else m[2]} {m[3]}", text)
+        for a in acts:
+            m = re.match(r"[^\W\d_]+", a["tarefa"])
+            past = m and done_form(m[0], self.lang)
+            if past and a["responsavel"] != self.L["nd"]:
+                will = {"português": "vai", "English": "will"}[self.lang]
+                text = re.sub(rf"(?<!\w)({re.escape(a['responsavel'])}) (?:já |has |already )*{past}\b", rf"\1 {will} {m[0].lower()}", text)
+        return text
+
+    def wrong(self, text, lines, rows, first, acts, strict=False):
+        """O que a frase diz que não bate com a transcrição, conferido por regra. '' se está tudo certo.
+        strict: quem "vai fazer" precisa ter assumido nessas linhas, não só em algum ponto da reunião."""
+        raw = " ".join(t for _, t in rows)
+        extra = {n for n in nums(text) - nums(raw) if len(n) > 1 and n not in re.findall(r"\d+", raw)}
+        if extra:
+            return f"número {', '.join(extra)}"
+        near = " ".join(rows[i - first][1] for k in lines for i in (k - 1, k, k + 1) if first <= i < first + len(rows))
+        near += " ".join(a["prazo"] for a in acts if set(a["linhas"]) & set(lines))
+        if lines and dates.weekdays(text) - dates.weekdays(near):
+            return "dia da semana"
+        if lines and dates.spans(text) - dates.spans(near):
+            return "período"
+        # "Ana vai…" sem a Ana ter assumido nada
+        for who in self.names:
+            if re.search(rf"(?<!\w){re.escape(who)}(?:(?: (?:will|vai|irá|is going to) (?!be\b|ser\b)| \w+rá\b)|(?:将|会))", text) and \
+                    not any(a["responsavel"] == who and (not strict or set(a["linhas"]) & set(lines)) for a in acts):
+                return f"{who} não assumiu nada"
+        return ""
+
+    def rewrite(self, system, lines, rows, first, need="", current=""):
+        """Escreve a frase de novo só com as linhas dela, sem mostrar a versão errada (senão ele a copia).
+        Com `current`, só encaixa na frase atual a sigla que faltou."""
+        ask = f"LINHAS: {', '.join(map(str, lines))}\n" + "\n".join(
+            f"{i}. [{rows[i - first][0]}] {rows[i - first][1]}" for i in lines)
+        if current:
+            ask += (f"\nFRASE ATUAL: {current}\nFaltou citar, escrito assim: {need}. Reescreva a frase atual inteira, sem tirar "
+                    "nada dela, só encaixando o que faltou.")
+        elif need:
+            ask += f"\nA frase precisa conter, escrito assim: {need}."
+        d = self.ask(system, ask + "\nEm frase, a frase. Em titulo, o assunto em poucas palavras.", REWRITE_SCHEMA)
+        return cap(d.get("frase")), cap(d.get("titulo"))
+
+    def topics(self, rows, first, num, acts, items, gloss):
+        last = first + len(rows) - 1
+        where = {}  # sigla ou número -> linhas em que aparece
+        for i, (_, t) in enumerate(rows, first):
+            loc = self.local(t)
+            for f in sorted(set().union(*self.facts(t)), key=lambda f: (loc.find(f.rstrip("%")), f)):
+                where.setdefault(f, []).append(i)
+                if re.match(r"\d", f) and f not in self.shown:  # como foi escrito na transcrição: 8.500, 5 mil
+                    self.shown[f] = next((m[0].strip() for m in _NUMS.finditer(loc) if f in nums(m[0])), f)
+        listed = self.show(acts, items)
+        must = [f for f in where if f not in set().union(*self.facts(listed))]
+        d = self.ask(topics_prompt(self.lang, gloss, ", ".join(self.written(f) for f in list(where)[:16])), f"TRANSCRIÇÃO\n{num}\n\n{listed}", TOPICS_SCHEMA)
+        out = []
+        for t in d.get("topicos") or []:
+            parts = []
+            for f in t.get("frases") or []:
+                ls = sorted({i for i in f.get("linhas") or [] if isinstance(i, int) and first <= i <= last})
+                if cap(f.get("texto")):
+                    parts.append([[self.tidy(s, acts) for s in sentences(f["texto"])], ls])
+            if parts:
+                # causa no título quase sempre é ligação que ninguém fez ("KPI abaixo da meta devido a…")
+                out.append({"titulo": CAUSE_RE.sub("", cap(self.local(t.get("titulo")))), "frases": parts})
+        self.verify(out, rows, first, num, acts)
+        self.complete(out, rows, first, num, acts, items, where, must)
+        # a mesma coisa contada duas vezes: fica a primeira
+        seen = []
+        for t in out:
+            for part in t["frases"]:
+                keep = []
+                for s in part[0]:
+                    f, ls = set().union(*self.facts(s)), set(part[1])
+                    if not any(same(s, o, 0.6 if ls & k else 0.85) and f <= g for o, g, k in seen):
+                        keep.append(s)
+                        seen.append((s, f, ls))
+                part[0] = keep
+        dot = (".", "。")[self.lang == "中文"]
+        for t in out:
+            t["frases"] = [(cap(re.sub(r"[;；]$", "", s) + ("" if re.search(r"[.!?。！？]$", s) else dot)), p[1]) for p in t["frases"] for s in p[0]]
+        return [t for t in out if t["frases"]]
+
+    def verify(self, out, rows, first, num, acts):
+        """Tira o que ninguém disse e reescreve o que foi dito só em parte."""
+        jsys, wsys = judge_prompt(num), rewrite_prompt(self.lang, num)
+        told = lambda t: set().union(*self.facts(t))
+        redo, n, tot = [], 0, sum(len(p[0]) for t in out for p in t["frases"])
+        for t in out:
+            for part in t["frases"]:
+                keep, half = [], 0
+                for s in part[0]:
+                    n += 1
+                    self.status(self.tag(f"conferindo frase {n} de {tot}"))
+                    v, err = self.judge(jsys, s), self.wrong(s, part[1], rows, first, acts)
+                    if v == "inventado" or (not part[1] and v != "dito"):
+                        log.info("Ata: tirada a frase que ninguém disse: %s", s)
+                        continue
+                    if v == "parte" or err:
+                        log.info("Ata: frase a conferir (%s): %s", err or "dita em parte", s)
+                        half += 1
+                    keep.append(s)
+                part[0] = keep
+                if half and part[1]:
+                    redo.append((part, half))
+        every = [i for t in out for p in t["frases"] if p[0] for i in p[1]]
+        for part, _ in redo:  # linhas que outra frase já conta ficam com ela
+            own = [i for i in part[1] if every.count(i) == 1]
+            if not own:
+                rest = " ".join(s for t in out for p in t["frases"] if p is not part for s in p[0])
+                if told(" ".join(part[0])) <= told(rest):
+                    log.info("Ata: tirada a frase duvidosa e repetida: %s", " ".join(part[0]))
+                    part[0] = []
+                    for i in part[1]:
+                        every.remove(i)
+            part[1] = own or part[1]
+        redo = [(p, h) for p, h in redo if p[0]]
+        # primeiro reescreve todas, depois confere: trocar de tarefa a cada frase faz a LLM reler a reunião
+        new = [[s for k in range(0, len(p[1]), 3)
+                for s in sentences(self.tidy(self.rewrite(wsys, p[1][k:k + 3], rows, first)[0], acts))] for p, _ in redo]
+        for (part, half), fresh in zip(redo, new):
+            old, joined = " ".join(part[0]), " ".join(fresh)
+            bad = self.wrong(old, part[1], rows, first, acts)
+            if fresh and not self.wrong(joined, part[1], rows, first, acts) and (bad or told(old) <= told(joined)):
+                says = [self.judge(jsys, s) for s in fresh]
+                n = says.count("parte")
+                if "inventado" not in says and (bad or n / len(fresh) < half / len(part[0]) or (n <= half and told(joined) > told(old))):
+                    part[0] = fresh
+                    log.info("Ata: reescrita: %s", joined)
+                    continue
+            if bad:
+                part[0] = [x for x in (self.mend(s, part[1], rows, first, acts) for s in part[0]) if x]
+
+    def mend(self, s, lines, rows, first, acts):
+        """Última tentativa, por regra: troca o dia da semana pelo único que foi dito; número errado derruba a frase."""
+        err = self.wrong(s, lines, rows, first, acts)
+        if err == "dia da semana":
+            said = set().union(*(dates.weekdays(rows[i - first][1]) for i in lines))
+            odd = dates.weekdays(s) - said
+            if len(said) == 1 and len(odd) == 1:
+                return dates.swap_weekday(s, odd.pop(), said.pop(), self.lang)
+        if err == "período":
+            said = set().union(*(dates.spans(rows[i - first][1]) for i in lines))
+            odd = dates.spans(s) - said
+            if len(said) == 1 and len(odd) == 1:
+                return self.tidy(dates.swap_span(s, odd.pop(), said.pop(), self.lang), acts)
+        if err:
+            log.info("Ata: tirada a frase com %s: %s", err, s)
+        return "" if err else s
+
+    def complete(self, out, rows, first, num, acts, items, where, must):
+        """Assunto das listas, sigla ou número que ficou fora dos tópicos."""
+        wsys, jsys = rewrite_prompt(self.lang, num), judge_prompt(num)
+        text = lambda: " ".join(s for t in out for p in t["frases"] for s in p[0])
+        ok = lambda s, ls, accept=("dito",): s and not self.wrong(s, ls, rows, first, acts, True) and self.judge(jsys, s) in accept
+
+        def insert(s, title, ls):
+            near = [(min(abs(i - k) for p in t["frases"] for i in p[1] for k in ls), n) for n, t in enumerate(out)
+                    if any(p[1] for p in t["frases"])]
+            dist, n = min(near, default=(99, 0))
+            if dist <= 2:
+                fr = out[n]["frases"]
+                at = next((k for k, p in enumerate(fr) if p[1] and p[1][0] > ls[0]), len(fr))
+                fr.insert(at, [[s], ls])
+            else:
+                at = next((k for k, t in enumerate(out) if any(p[1] and p[1][0] > ls[0] for p in t["frases"])), len(out))
+                out.insert(at, {"titulo": title or s[:60], "frases": [[[s], ls]]})
+        def covered(ls, task=""):
+            near = [s for t in out for p in t["frases"] if set(p[1]) & set(ls) for s in p[0]]
+            return bool(near) and same(task, " ".join(near), 0.5)
+        for ls, task in [(a["linhas"], a["tarefa"]) for a in acts] + [(x[1], x[0]) for k in ("decisoes", "pendencias") for x in items[k]]:
+            ls = ls[:3]
+            if ls and not covered(ls, task):
+                s, title = self.rewrite(wsys, ls, rows, first)
+                s = self.tidy(s, acts)
+                if ok(s, ls):
+                    log.info("Ata: assunto incluído: %s", s)
+                    insert(s, title, ls)
+        told = lambda t: set().union(*self.facts(t))
+        for k in sorted({where[f][0] for f in must}):
+            need = [f for f in must if where[f][0] == k and f not in told(text())]
+            if not need:
+                continue
+            say = ", ".join(map(self.written, need))
+            holder = next((p for t in out for p in t["frases"] if p[0] and k in p[1]), None)
+            if holder and not any(re.match(r"\d", f) for f in need):  # só a sigla: encaixa na frase que já conta essa linha
+                old = " ".join(holder[0])
+                s = self.tidy(self.rewrite(wsys, holder[1][:4], rows, first, say, old)[0], acts)
+                if told(s) >= told(old) | set(need) and ok(s, holder[1], ("dito", "parte")):
+                    holder[0] = sentences(s)
+                else:
+                    holder[0][-1] = re.sub(r"([.;。]?)$", lambda m: ("（%s）" if self.lang == "中文" else " (%s)") % say + m[1],
+                                           holder[0][-1], count=1)
+                log.info("Ata: incluído %s: %s", say, " ".join(holder[0]))
+                continue
+            s, title = self.rewrite(wsys, [k], rows, first, say)
+            s = self.tidy(s, acts)
+            if told(s) & set(need) and ok(s, [k], ("dito", "parte")):
+                log.info("Ata: incluído %s: %s", say, s)
+                insert(s, title, [k])
+
+    # ------------------------------------------------------------------ resumo
+    def summary(self, topics, acts, items):
+        """O resumo são as frases mais importantes dos tópicos, já checadas. Escrito de novo pela LLM pequena, ele juntava
+        assuntos ("o timeout reduziu o KPI para 82%") e nem a checagem frase a frase pegava."""
+        def about(kind, s, ls):  # a frase é sobre uma decisão (ou pendência) da lista?
+            return any(set(x) & set(ls) and (len(ls) <= 2 or same(t, s, 0.5)) for t, x in items[kind])
+        rank, total = [], 0
+        for n, t in enumerate(topics):
+            for k, (s, ls) in enumerate(t["frases"]):
+                total += 1
+                score = (k == 0) + 2 * ("%" in s) + bool(nums(s)) + 2 * bool(PROBLEM_RE.search(s))
+                dec = about("decisoes", s, ls)
+                score += 4 * dec + 2 * bool(about("pendencias", s, ls) or OPEN_RE.search(s))
+                # tarefa de alguém já está na tabela de ações
+                score -= (len(s) > 260) + 2 * (not dec and bool(FUTURE_RE.search(s)) and any(same(a["tarefa"], s, 0.4) for a in acts))
+                rank.append((-score, n, k, s, 3 if dec or len(topics) <= 3 else 2))
+        room, picked, per = min(8, max(3, round(total * 0.5))), [], {}
+        for score, n, k, s, most in sorted(rank):
+            if len(picked) < room and per.get(n, 0) < most:
+                per[n] = per.get(n, 0) + 1
+                picked.append((n, k, s))
+        text = ("" if self.lang == "中文" else " ").join(s for _, _, s in sorted(picked))
+        src = "ASSUNTOS\n" + "\n".join(f"- {t['titulo']}" for t in topics[:25]) + "\n\nRESUMO\n" + text
+        title = cap(self.ask(title_prompt(self.lang), src, TITLE_SCHEMA).get("titulo")).rstrip(".") if topics else ""
+        if not title or (RESOLVED_RE.search(title) and not RESOLVED_RE.search(text)):
+            title = topics[0]["titulo"] if topics else ""
+        return title, text
 
     def show(self, acts, items):
-        out = ["AÇÕES"] + [f"- {a['responsavel']} | {a['tarefa']} | {a['prazo']}" for a in acts]
+        out = ["AÇÕES (ainda vão ser feitas)"] + [f"- {a['responsavel']} | {a['tarefa']} | {a['prazo']}" for a in acts]
         out += ["DECISÕES"] + [f"- {t}" for t, _ in items["decisoes"]]
         out += ["PENDÊNCIAS"] + [f"- {t}" for t, _ in items["pendencias"]]
         return "\n".join(out)
@@ -252,37 +623,36 @@ class Minutes:
             first += len(ch)
         tot = len(chunks)
         tag = lambda i, msg: f"Ata: trecho {i}/{tot} · {msg}…" if tot > 1 else f"Ata: {msg}…"
-        acts, items, topics, head = [], {"decisoes": [], "pendencias": [], "proximos_passos": []}, [], []
+        gl = core.glossary.load(core.APP_DIR)
+        self.names = list(dict.fromkeys(w for w, _ in rows))
+        self.clp = self.lang == "português" and any(re.search(r"\bCLP", t) for _, t in rows)  # CLP e PLC na mesma ata: fica CLP
+        self.shown = {}
+        self.terms = {self.local(t) for t, _ in gl.terms if not CJK_RE.search(t) and re.search(r"[A-Z]", t)}
+        acts, items, topics = [], {"decisoes": [], "pendencias": [], "proximos_passos": []}, []
         for i, (first, part) in enumerate(chunks, 1):
+            self.tag = lambda msg, i=i: tag(i, msg)
             self.status(tag(i, "anotando ações, decisões e pendências"))
             num, a, it = self.lists(part, first)
             self.status(tag(i, "escrevendo os tópicos"))
-            gloss = core.glossary.load(core.APP_DIR).for_llm(num)
-            d = self.ask(text_prompt(self.lang, gloss), f"TRANSCRIÇÃO\n{num}\n\n{self.show(a, it)}", TEXT_SCHEMA)
-            head.append((cap(d.get("titulo")), cap(d.get("resumo"))))
-            new = self.topics(d)
-            topics += new + self.missing_facts(part, first, new, a)
+            topics += self.topics(part, first, num, a, it, gl.for_llm(num))
             for x in a:
-                self.add(acts, x)
+                self.add(acts, x, quiet=True)
             for k, v in it.items():
                 for x in v:
                     if not any(same(x[0], y[0]) for y in items[k]):
                         items[k].append(x)
-        title, summary = head[0]
-        if tot > 1:
-            self.status("Ata: escrevendo o resumo geral…")
-            parts = "\n".join(f"- {t['titulo']}: {t['resumo']}" for t in topics)
-            parts = parts[:int(self.cfg["num_ctx"] * 1.5)]
-            d = self.ask("Você recebe os tópicos e as listas de uma reunião longa. Escreva um titulo curto, com o assunto "
-                         f"principal, e um resumo geral de 4 a 7 frases em {NAME.get(self.lang, self.lang)}. Não invente nada.\n",
-                         f"TÓPICOS\n{parts}\n\n{self.show(acts, items)}", SUM_SCHEMA)
-            title, summary = cap(d.get("titulo")) or title, cap(d.get("resumo")) or summary
+        self.status("Ata: escrevendo o resumo…")
+        title, summary = self.summary(topics, acts, items)
+        topics = [{"titulo": t["titulo"], "resumo": ("" if self.lang == "中文" else " ").join(s for s, _ in t["frases"])} for t in topics]
         known = [a["tarefa"] for a in acts] + [t for t, _ in items["pendencias"]]
+        vocab = " ".join([t for _, t in rows] + [t["resumo"] for t in topics])
+        spell = (lambda t: accents(self.local(t), vocab)) if self.lang == "português" else self.local
+        fix = lambda x: core.map_text(x, spell)
         return core.canon_speakers(core.normalize_ata({
             "titulo": title, "resumo": summary, "topicos": topics,
-            "acoes": sorted(({**a, "prazo": a["prazo"] if a["prazo"] == self.L["nd"] else cap(a["prazo"])} for a in acts), 
+            "acoes": sorted(({**a, "tarefa": spell(a["tarefa"]), "prazo": a["prazo"] if a["prazo"] == self.L["nd"] else cap(a["prazo"])} for a in acts), 
                             key=lambda a: min(a["linhas"] or [10 ** 6])),
-            "decisoes": [t for t, _ in items["decisoes"]],
-            "pendencias": [t for t, _ in items["pendencias"]],
-            "proximos_passos": [t for t, _ in items["proximos_passos"] if not any(same(t, k, 0.5) for k in known)],
+            "decisoes": fix([t for t, _ in items["decisoes"]]),
+            "pendencias": fix([t for t, _ in items["pendencias"]]),
+            "proximos_passos": fix([t for t, _ in items["proximos_passos"] if not any(same(t, k, 0.5) for k in known)]),
         }))
