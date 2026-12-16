@@ -266,6 +266,76 @@ def _group(X, sim):
     return _drop_tiny(_join(_refine(_cluster(X, sim), X), X, JOIN_SIM), X)
 
 
+def _islands(audio, s, e, gap=0.15):
+    """Trechos de fala separados por silêncio de verdade (>= gap) dentro de s..e, em segundos."""
+    hop = SR // 100
+    x = audio[int(s * SR):int(e * SR)]
+    n = len(x) // hop
+    if n < 60:
+        return [(s, e)]
+    lv = np.convolve(np.sqrt((x[:n * hop].reshape(n, hop) ** 2).mean(1)), np.ones(3) / 3, "same")
+    on = lv > np.percentile(lv, 90) * 0.12
+    out, i = [], 0
+    while i < n:
+        if not on[i]:
+            i += 1
+            continue
+        k = i
+        while k < n and on[k]:
+            k += 1
+        if out and i - out[-1][1] < gap * 100:
+            out[-1][1] = k
+        else:
+            out.append([i, k])
+        i = k
+    return [(s + a / 100, s + b / 100) for a, b in out if b - a >= 15] or [(s, e)]
+
+
+def _short_replies(emb, audio, segs, C):
+    """"De acordo", "sim" colados na fala de outra pessoa: com as assinaturas já conhecidas, reavalia
+    cada pedaço curto cercado de silêncio. Só troca se a outra voz for claramente mais parecida."""
+    if len(C) < 2:
+        return segs
+    out = []
+    for s, e, k in segs:
+        isl = _islands(audio, s, e) if e - s >= 1.0 and k in C else []
+        if len(isl) < 2:
+            out.append((s, e, k))
+            continue
+        marks = []
+        for a, b in isl:
+            q = k
+            if 0.4 <= b - a <= 2.0:
+                v = emb(audio[int(max(s, a - 0.05) * SR):int(min(e, b + 0.05) * SR)])
+                best = max(C, key=lambda c: float(C[c] @ v))
+                if float(C[best] @ v) >= 0.3 and float(C[best] @ v) - float(C[k] @ v) >= 0.1:
+                    q = best
+            marks.append((a, b, q))
+        if all(q == k for _, _, q in marks):
+            out.append((s, e, k))
+            continue
+        for i, (a, b, q) in enumerate(marks):
+            if i and marks[i - 1][2] == q:
+                out[-1] = (out[-1][0], b, q)
+            else:
+                out.append((a, b, q))
+    return out
+
+
+def _drop_noise(emb, audio, segs, C):
+    """Tira cadeira, respiração e estalos: baixo, curto e com voz de ninguém."""
+    rms = [float(np.sqrt(np.mean(audio[int(s * SR):int(e * SR)] ** 2) + 1e-12)) for s, e, _ in segs]
+    ref = np.median([r for r, (s, e, _) in zip(rms, segs) if e - s >= 1.5] or rms)
+    out = []
+    for r, (s, e, k) in zip(rms, segs):
+        if e - s < 1.2 and r < 0.3 * ref:
+            x = audio[int(s * SR):int(e * SR)]
+            if len(x) < SR * 0.2 or max(float(c @ emb(x)) for c in C.values()) < 0.3:
+                continue
+        out.append((s, e, k))
+    return out or segs
+
+
 def _speakers(emb, audio, raw, sim, num=0):
     """(trechos com falante final, assinaturas por falante)"""
     segs, X = _split_changes(emb, audio, raw)
@@ -306,7 +376,8 @@ def _speakers(emb, audio, raw, sim, num=0):
                 continue
         final[i] = (max(vote[k], key=vote[k].get) if k in vote
                     else final[min(known, key=lambda q: abs(q - i))])
-    return [(s, e, final[i]) for i, (s, e, _) in enumerate(segs)], C
+    segs = [(s, e, final[i]) for i, (s, e, _) in enumerate(segs)]
+    return _short_replies(emb, audio, _drop_noise(emb, audio, segs, C), C), C
 
 
 def _worker(a):
@@ -409,7 +480,9 @@ def assign(segs, diar, fix=lambda t: t):
     duas pessoas é cortada no ponto da troca. segs: objetos com start/end/lang/text/words."""
     diar = [tuple(d) for d in diar]
 
-    def who(s, e):
+    def who(s, e, word=False):
+        if word:  # o Whisper costuma incluir no início da palavra o silêncio que veio antes
+            s = max(s, e - 0.35)
         best, ov = None, 0.0
         for a, b, k in diar:
             o = min(e, b) - max(s, a)
@@ -428,7 +501,7 @@ def assign(segs, diar, fix=lambda t: t):
             continue
         runs, fallback = [], who(g.start, g.end)
         for s, e, w in words:
-            k = who(s, max(e, s + 0.05)) or (runs[-1]["spk"] if runs else fallback)
+            k = who(s, max(e, s + 0.05), True) or (runs[-1]["spk"] if runs else fallback)
             if runs and runs[-1]["spk"] == k:
                 runs[-1]["w"].append(w)
                 runs[-1]["end"] = e

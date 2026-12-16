@@ -118,6 +118,8 @@ Mech-Mind = mequimaind, mec mind
 
 Os termos viram dica para o Whisper, `B.Y.D.`/`B Y D`/`byd` viram `BYD`, o que vem depois do `=` é corrigido e o significado entre parênteses ajuda a LLM. Os nomes das vozes cadastradas entram na dica sozinhos. Cabem uns 240 caracteres na dica (~40 siglas); deixe os mais importantes no topo. A correção vale para a lista toda.
 
+Termos em **chinês** vão na mesma lista e só são usados em falas em chinês (os 12 primeiros). Depois da transcrição, a LLM ainda corrige nessas falas palavras trocadas por outras de som parecido (超市 → 超时); só são aceitas trocas pontuais, com números e siglas iguais. O que mudou fica no `meeting_assistant.log`.
+
 No microfone, o texto ao vivo é uma prévia. Ao parar, a gravação inteira é transcrita de novo, com trechos mais longos e sem cortes no meio da fala.
 
 ### PDF
@@ -153,7 +155,8 @@ Saída em `atas\` ao lado do exe: `*_transcricao.txt`, `*_ata.md`, `*_ata.json`,
 | `diarization` | `true` | identifica quem fala (interface web) |
 | `diar_similarity` | 0.38 | aparecem falantes demais: diminua; juntou pessoas diferentes: aumente |
 | `review_speakers` | `true` | com alguém sem nome, espera você conferir antes de gerar a ata |
-| `voice_threshold` | 0.5 | reconheceu a pessoa errada: aumente; não reconhece ninguém: diminua |
+| `fix_zh` | `true` | a LLM corrige palavras de som parecido nas falas em chinês |
+| `voice_threshold` | 0.6 | reconheceu a pessoa errada: aumente; não reconhece ninguém: diminua |
 
 ## Como funciona
 

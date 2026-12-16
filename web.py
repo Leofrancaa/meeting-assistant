@@ -176,6 +176,7 @@ class Runner:
         dur = len(audio) / SR
         chunks = core.split_speech(audio, self.cfg["file_max_chunk_s"])
         tr.ctx.clear()
+        tr.set_level(audio, chunks)
         segs = []
         for i, (s, e) in enumerate(chunks, 1):
             if self.cancel.is_set():
@@ -522,12 +523,44 @@ class Runner:
     # ---- ata
     def review_or_finish(self, mid, lines, lang, fonte, dur):
         """Com gente sem nome, para aqui: a ata sai melhor com os nomes certos. "Gerar ata" continua."""
+        lines = self._polish_zh(mid, lines)
         data = self._load_speakers(mid) if self.cfg.get("review_speakers", True) else None
         if lines and data and any(not sp["name"] for sp in data["speakers"]):
+            core.unload_llm(self.cfg)  # pode demorar até gerar a ata; devolve a VRAM
             self.bus.status("Confira quem falou e gere a ata. A transcrição já está salva.")
             self.bus.phase("review")
             return
         self.finish(mid, lines, lang, fonte, dur)
+
+    def _polish_zh(self, mid, lines):
+        """Corrige homófonos nas falas em chinês (超市 -> 超时). Opcional: qualquer falha mantém o original."""
+        rx = re.compile(r"^(\[[\d:]+\] \[zh\] (?:\[[^\]]+\] )?)(.+)$")
+        hits = [(i, m) for i, m in enumerate(map(rx.match, lines)) if m]
+        if not hits or not self.cfg.get("fix_zh", True) or self.cancel.is_set() or not core.ollama_check(self.cfg)[0]:
+            return lines
+        self.bus.status("Revisando as falas em chinês…")
+        try:
+            fixed = core.fix_zh(self.cfg, [m[2] for _, m in hits])
+        except Exception as e:
+            log.warning("Revisão do chinês falhou: %s", e)
+            return lines
+        if not fixed:
+            return lines
+        lines = list(lines)
+        with self.names_lock:
+            data = self._load_speakers(mid)
+            for k, text in fixed.items():
+                i, m = hits[k]
+                lines[i] = m[1] + text
+                if data:
+                    data["segs"][i].update(text=text, asr=m[2])  # asr = como o Whisper ouviu
+            if data:
+                self._save_speakers(mid, data)
+                lines = self._lines(data)
+            else:
+                self._write(self.path_for(mid, "transcricao.txt"), "".join(ln + "\n" for ln in lines))
+        self.bus.publish({"type": "lines", "lines": lines, "speakers": self._public(data) if data else []})
+        return lines
 
     def finish(self, mid, lines, lang, fonte, dur):
         if not lines:
@@ -583,6 +616,9 @@ class Runner:
         self._participants(meta, data)
         md = self._save_ata(mid, {"meta": meta, **ata})
         self.bus.publish({"type": "ata", "ata": {"meta": meta, **ata}, "md": md, "id": mid})
+        got = core.text_lang(core.ata_text(ata))
+        if got not in (None, lang):
+            self.bus.publish({"type": "warn", "msg": f"A ata saiu em {got}, não em {lang}. Tente Regerar."})
 
     # ---- histórico
     def history(self):

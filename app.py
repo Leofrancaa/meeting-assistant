@@ -99,7 +99,8 @@ DEFAULT_CONFIG = {
     "diarization": True,  # identifica quem fala (interface web)
     "review_speakers": True,  # alguém sem nome: espera você conferir os nomes antes de gerar a ata
     "diar_similarity": 0.38,  # menor = junta mais vozes (menos falantes); maior = separa mais
-    "voice_threshold": 0.5,  # similaridade mínima para reconhecer uma voz cadastrada
+    "fix_zh": True,  # a LLM corrige palavras de som parecido nas falas em chinês
+    "voice_threshold": 0.6,  # similaridade mínima para reconhecer uma voz cadastrada
 }
 
 
@@ -110,6 +111,8 @@ def load_config():
         try:
             with open(path, encoding="utf-8") as f:
                 cfg.update(json.load(f))
+            if cfg["voice_threshold"] == 0.5:  # padrão antigo gravado no arquivo; vozes parecidas chegam a 0,48
+                cfg["voice_threshold"] = DEFAULT_CONFIG["voice_threshold"]
         except Exception as e:
             log.error("config.json inválido: %s", e)
     else:
@@ -191,6 +194,21 @@ HALLUCINATION_RE = re.compile(
     r"^(inscreva-se|subscribe)\b.{0,30}$", re.IGNORECASE)
 
 
+def loudness(x):
+    """Volume da parte falada: percentil 90 do RMS em janelas de 50 ms (ignora pausas)."""
+    n = SR // 20
+    if len(x) < n:
+        return 0.0
+    return float(np.percentile(np.sqrt((x[:len(x) // n * n].reshape(-1, n) ** 2).mean(1)), 90))
+
+
+def too_fast(text, start, end, dur):
+    """Mais texto do que cabe no tempo: ninguém fala 100 letras em 1 s."""
+    sec = max(0.3, min(end, dur) - min(start, dur))
+    zh = len(CJK_RE.findall(text))
+    return zh > 6 + 12 * sec or len(text) - zh > 15 + 35 * sec
+
+
 def voice_names():
     """Nomes das vozes cadastradas: quem participa costuma ser citado."""
     try:
@@ -207,7 +225,9 @@ class Transcriber:
         self.cfg = cfg
         self.langs = [l.strip() for l in cfg["languages"] if l.strip()]
         self.gloss = glossary.load(APP_DIR)
-        self.hot = self.gloss.hotwords(voice_names())
+        names = voice_names()
+        self.hot = {l: self.gloss.hotwords(names, l) for l in (None, *self.langs)}
+        self.level = None  # volume típico da fala, para reconhecer ruído
         self.ctx = {}  # idioma -> (fim em s, última fala), usado como contexto
         model_name = resolve_whisper_model(cfg["whisper_model"])
         dev = cfg["device"]
@@ -331,9 +351,23 @@ class Transcriber:
                     tail = tail.partition(" ")[2]
         return ((ZH_PROMPT if lang == "zh" else "") + tail).strip() or None
 
-    def _transcribe_run(self, audio, offset, lang, words=False):
+    def set_level(self, audio, chunks):
+        """Mede o volume da fala na gravação inteira."""
+        lv = [loudness(audio[s:e]) for s, e in chunks if e - s >= SR]
+        self.level = float(np.median(lv)) if lv else None
+
+    def _is_noise(self, audio):
+        """Estalo, respiração, cadeira: curto e bem mais baixo que a fala. O Whisper inventaria texto."""
+        return self.level is not None and len(audio) < 1.5 * SR and loudness(audio) < 0.2 * self.level
+
+    def _transcribe_run(self, audio, offset, lang, words=False, hot=True):
         if len(audio) < int(SR * 0.4):
             return []
+        if self._is_noise(audio):
+            log.info("Ignorado (ruído) em %s", hms(offset))
+            return []
+        bad = False
+        dur = len(audio) / SR
         segs, info = self.model.transcribe(
             audio,
             language=lang,
@@ -342,7 +376,7 @@ class Transcriber:
             vad_parameters={"min_silence_duration_ms": 500},
             condition_on_previous_text=False,
             initial_prompt=self._prompt(lang, offset),
-            hotwords=self.hot,
+            hotwords=self.hot.get(lang, self.hot[None]) if hot else None,
             word_timestamps=words,
         )
         lang = lang or info.language
@@ -353,11 +387,15 @@ class Transcriber:
                 continue
             if s.no_speech_prob > 0.6 and s.avg_logprob < -1.0:
                 continue  # provável alucinação em silêncio
-            if s.compression_ratio > 2.6:
-                continue  # loop de repetição
-            if HALLUCINATION_RE.search(text) or self.gloss.is_leak(text):
+            if s.compression_ratio > 2.6 or self.gloss.is_leak(text) or too_fast(text, s.start, s.end, dur):
+                log.info("Descartado (repetição/lista de siglas): %s", text[:120])
+                bad = True
+                continue
+            if HALLUCINATION_RE.search(text):
                 log.info("Descartado (alucinação provável): %s", text)
                 continue
+            if text.isupper() and len(text) > 4 and self.gloss.only_terms(text) is False:
+                bad = True  # tudo em maiúsculas: foi puxado pela lista de siglas
             text = self.gloss.fix(text)
             # fala duvidosa, curta ou toda em maiúsculas não vira contexto, para não propagar erro
             if s.avg_logprob > -0.7 and s.end - s.start >= 1.5 and not text.isupper():
@@ -366,6 +404,8 @@ class Transcriber:
                 self.ctx.pop(lang, None)
             out.append(Seg(offset + s.start, offset + s.end, lang, text,
                            [(offset + w.start, offset + w.end, w.word) for w in (s.words or [])]))
+        if bad and hot:  # a própria dica atrapalhou: tenta sem ela
+            return self._transcribe_run(audio, offset, lang, words, hot=False)
         return out
 
     def close(self):
@@ -618,19 +658,181 @@ def system_prompt(lang, speakers=False, gloss=""):
             f"(nome citado, 'fica com o X', 'X vai…'). Se alguém assume em 1ª pessoa sem nome, use \"{L['ni']}\". "
             f"Caso contrário use \"{L['nd']}\".\n") +
         "- Nomes: escreva só o nome, sem cargo, sem parênteses e sem juntar dois nomes.\n"
-        "- Ações: inclua TODA tarefa que alguém assumiu ou recebeu, mesmo dita de passagem.\n"
+        "- Ações: inclua TODA tarefa combinada, mesmo dita de passagem e mesmo sem dono "
+        f"(nesse caso o responsável é \"{L['nd']}\").\n"
+        "- O que ainda vai ser feito fica no futuro ('vai abrir o chamado'), nunca no passado.\n"
         f"- Prazo: só se mencionado; senão \"{L['nd']}\".\n"
         "- Datas e dias da semana: copie como foram ditos, sem recalcular nem trocar o dia. Em chinês o mês "
-        "vem antes do dia (12月11号 = 11 de dezembro).\n"
+        "vem antes do dia (12月11号 = 11 de dezembro). Se houver a tradução do dia entre parênteses, use-a.\n"
         "- Decisões: apenas o que o grupo decidiu ou acordou. Não repita aqui as tarefas das ações.\n"
         + (f"- Significado das siglas: {gloss}. Use a sigla no texto.\n" if gloss else "") +
         "- Não invente nada. Ignore conversa paralela e trechos sem sentido.\n"
-        "- Seja conciso e objetivo."
+        "- Seja conciso e objetivo.\n"
+        + IN_LANG.get(lang, IN_LANG["português"])
     )
 
 
 class LLMError(RuntimeError):
     pass
+
+
+# --- idioma da ata: modelos pequenos tendem a responder no idioma da transcrição
+IN_LANG = {
+    "português": "IMPORTANTE: escreva todos os textos do JSON em português.",
+    "English": "IMPORTANT: write every text value of the JSON in English, even though these instructions and "
+               "the transcript are in other languages. Keep the JSON keys unchanged.",
+    "中文": "重要：JSON 中的所有文字内容必须用简体中文书写，即使说明和会议记录是其他语言。JSON 的键名保持不变。",
+}
+_PT = set("de que não uma para com do da dos das foi são será até pela pelo na no em os as ao à mais também "
+          "e o a um é ou se por sobre".split())
+_EN = set("the of and to will is for was be by not on in with has have that this are from an it at or as were".split())
+
+
+ZH_FIX_PROMPT = (
+    "你是工厂会议语音识别结果的校对员。输入是一个 JSON 数组，每一项是一句识别结果。识别软件有时会把词写成读音相同或相近的错字"
+    "（例如把“焊接”写成“汉界”，把“工位”写成“公位”）。\n"
+    "规则：\n- 只改正读音相同或相近、放在句子里不通的错字。\n- 不要改写、润色、增加、删除内容，不要改变语序。\n"
+    "- 数字、英文和缩写保持不变。\n- 没有错误的句子原样返回。\n- 返回的句子数量和顺序必须与输入相同。")
+
+
+def _zh_fix_ok(old, new):
+    """Aceita só troca pontual de caracteres: mesmos números e siglas, mesmo tamanho, quase tudo igual."""
+    latin = lambda t: re.findall(r"[a-z]+|\d+", t.lower())
+    if not new or latin(old) != latin(new) or "\n" in new:
+        return False
+    a, b = (re.sub(r"[\W_]+", "", t) for t in (old, new))
+    if len(a) != len(b):
+        return False
+    diff = sum(x != y for x, y in zip(a, b))
+    return 0 < diff <= max(1, 0.25 * len(a))
+
+
+def fix_zh(cfg, texts):
+    """Devolve {índice: texto corrigido} para as falas em chinês com palavra trocada por outra de som parecido."""
+    terms = glossary.load(APP_DIR).zh_terms()
+    system = ZH_FIX_PROMPT + (f"\n常用术语：{'、'.join(terms[:60])}" if terms else "")
+    schema = {"type": "object", "properties": {"frases": {"type": "array", "items": {"type": "string"}}},
+              "required": ["frases"]}
+    out = {}
+    for k in range(0, len(texts), 15):
+        part = texts[k:k + 15]
+        body = {"model": cfg["llm_model"], "stream": False, "keep_alive": "2m", "format": schema, "think": False,
+                "messages": [{"role": "system", "content": system},
+                             {"role": "user", "content": json.dumps(part, ensure_ascii=False)}],
+                "options": {"temperature": 0, "num_ctx": cfg["num_ctx"], "num_predict": 2000}}
+        try:
+            resp = ollama_request(cfg, "/api/chat", body, timeout=300)
+        except LLMError as e:
+            if "think" not in str(e).lower():
+                raise
+            body.pop("think")
+            resp = ollama_request(cfg, "/api/chat", body, timeout=300)
+        try:
+            new = json.loads((resp.get("message") or {}).get("content") or "")["frases"]
+        except (ValueError, KeyError, TypeError):
+            log.warning("Revisão do chinês: resposta inválida")
+            continue
+        if not isinstance(new, list) or len(new) != len(part):
+            log.warning("Revisão do chinês: %s frases devolvidas para %d", len(new), len(part))
+            continue
+        for i, (a, b) in enumerate(zip(part, new)):
+            b = str(b).strip()
+            if b == a:
+                continue
+            ok = _zh_fix_ok(a, b)
+            log.info("Chinês %s: %s -> %s", "corrigido" if ok else "mantido (mudança grande demais)", a, b)
+            if ok:
+                out[k + i] = b
+    return out
+
+
+def unload_llm(cfg):
+    try:
+        ollama_request(cfg, "/api/generate", {"model": cfg["llm_model"], "keep_alive": 0}, timeout=30)
+    except LLMError:
+        pass
+
+
+def ata_text(ata):
+    return " ".join([ata["resumo"], *(t["resumo"] for t in ata["topicos"]), *(a["tarefa"] for a in ata["acoes"]),
+                     *ata["decisoes"], *ata["proximos_passos"], *ata["pendencias"]])
+
+
+def text_lang(text):
+    """português | English | 中文 | None (texto curto demais para saber)"""
+    zh = len(CJK_RE.findall(text))
+    words = re.findall(r"[a-zà-ÿ]+", text.lower())
+    if zh > 0.25 * (zh + sum(map(len, words))) and zh >= 10:
+        return "中文"
+    pt, en = sum(w in _PT for w in words), sum(w in _EN for w in words)
+    if pt + en < 5:
+        return None
+    return "português" if pt > en else "English"
+
+
+# --- dias e datas: traduzidos antes, porque a LLM pequena troca (下星期二 virou segunda)
+_DAYS = {"português": ["segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado", "domingo"],
+         "English": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"],
+         "中文": ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"]}
+_MONTHS = {"português": "janeiro fevereiro março abril maio junho julho agosto setembro outubro novembro dezembro".split(),
+           "English": "January February March April May June July August September October November December".split()}
+_ZH_NUM = {c: i for i, c in enumerate("一二三四五六", 0)} | {"日": 6, "天": 6}
+_ZH_DAY = re.compile(r"(下下|下|这|本|上)?个?(?:星期|周|礼拜)([一二三四五六日天])")
+_ZH_DATE = re.compile(r"(\d{1,2})月(\d{1,2})[号日]")
+_EN_DAY = re.compile(r"\b(next |last )?(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b", re.IGNORECASE)
+_PT_DAY = re.compile(r"\b(segunda|terça|quarta|quinta|sexta)-feira\b|\b(sábado|domingo)\b|"
+                     r"(?<=até )(segunda|terça|quarta|quinta|sexta)\b|(?<=na )(segunda|terça|quarta|quinta|sexta)(?= que vem)",
+                     re.IGNORECASE)
+
+
+def gloss_dates(line, lang):
+    """Acrescenta a tradução do dia ao lado: 下星期二 -> 下星期二 (terça-feira da semana que vem)."""
+    days = _DAYS.get(lang)
+    if not days:
+        return line
+
+    def zh_day(m):
+        d = days[_ZH_NUM[m[2]]]
+        rel = {"下": (" da semana que vem", " of next week"), "下下": (" daqui a duas semanas", " in two weeks"),
+               "上": (" da semana passada", " of last week")}.get(m[1] or "", ("", ""))
+        return f"{m[0]} ({d}{rel[lang == 'English']})"
+
+    if lang != "中文":
+        line = _ZH_DAY.sub(zh_day, line)
+        mon = _MONTHS[lang]
+
+        def zh_date(m):
+            a, b = int(m[1]), int(m[2])
+            if not 1 <= a <= 12:
+                return m[0]
+            return f"{m[0]} ({b} de {mon[a - 1]})" if lang == "português" else f"{m[0]} ({mon[a - 1]} {b})"
+        line = _ZH_DATE.sub(zh_date, line)
+    if lang != "English":
+        line = _EN_DAY.sub(lambda m: f"{m[0]} ({days[_DAYS['English'].index(m[2].capitalize())]})", line)
+    if lang != "português":
+        keys = ["segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo"]
+        line = _PT_DAY.sub(lambda m: f"{m[0]} ({days[keys.index(next(g for g in m.groups() if g).lower())]})", line)
+    return line
+
+
+def drop_repeated_decisions(ata):
+    """Tira de 'decisões' o que só repete uma tarefa já listada em 'ações'."""
+    def stems(t):
+        return {w[:5] for w in re.findall(r"[^\W\d_]{4,}|\d{2,}", t.lower()) if not CJK_RE.search(w)} | \
+            {t[i:i + 2] for i in range(len(t) - 1) if CJK_RE.match(t[i]) and CJK_RE.match(t[i + 1])}
+
+    def repeated(d):
+        for a in ata["acoes"]:
+            who = a["responsavel"].strip()
+            if len(who) < 2 or who.lower() not in d.lower():
+                continue
+            rest = stems(re.sub(re.escape(who), " ", d, flags=re.IGNORECASE))
+            if rest and len(rest & stems(a["tarefa"] + " " + a["prazo"])) >= 0.5 * len(rest):
+                return True
+        return False
+
+    ata["decisoes"] = [d for d in ata["decisoes"] if not repeated(d)]
+    return ata
 
 
 def ollama_request(cfg, path, body=None, timeout=1800):
@@ -723,10 +925,37 @@ def map_text(x, fn):
     return x
 
 
-def llm_json(cfg, lang, user_msg, speakers=False, gloss=""):
+def ensure_lang(cfg, ata, lang):
+    """Se a LLM ignorou o idioma pedido, traduz a ata pronta (tarefa bem mais fácil para ela)."""
+    got = text_lang(ata_text(ata))
+    if got in (None, lang):
+        return ata
+    log.info("Ata saiu em %s, pedida em %s: traduzindo", got, lang)
+    L = LABELS.get(lang, LABELS["português"])
+    name = {"português": "Brazilian Portuguese", "English": "English", "中文": "Simplified Chinese (简体中文)"}.get(lang, lang)
+    system = (f"You are a translator. Translate every text value of the JSON below into {name}. "
+              "Keep the same keys, the same number of items in every list and the same order. Do not summarize, "
+              "add or remove anything. Keep people's names, acronyms, part codes and numbers unchanged.\n" + IN_LANG[lang])
+    src = json.dumps(ata, ensure_ascii=False)
+    for _ in range(2):
+        try:
+            new = llm_json(cfg, lang, src + "\n\n" + IN_LANG[lang], system=system)
+        except LLMError as e:
+            log.warning("Tradução da ata falhou: %s", e)
+            continue
+        if len(new["acoes"]) == len(ata["acoes"]) and text_lang(ata_text(new)) in (None, lang):
+            undefined = {v for l in LABELS.values() for v in (l["nd"], l["ni"])}
+            for a, b in zip(new["acoes"], ata["acoes"]):  # nomes nunca são traduzidos
+                a["responsavel"] = L["nd"] if b["responsavel"].lower() in undefined else b["responsavel"]
+            return new
+    log.warning("A ata ficou em %s: a LLM não conseguiu traduzir", got)
+    return ata
+
+
+def llm_json(cfg, lang, user_msg, speakers=False, gloss="", system=None):
     """Pede a ata ao Ollama. 'think': false é necessário: o Ollama marca o Qwen3-Instruct como
     modelo com raciocínio e, sem isso, a resposta estruturada pode vir vazia."""
-    msgs = [{"role": "system", "content": system_prompt(lang, speakers, gloss)}, {"role": "user", "content": user_msg}]
+    msgs = [{"role": "system", "content": system or system_prompt(lang, speakers, gloss)}, {"role": "user", "content": user_msg}]
     hint = ("\n\nResponda SOMENTE com um objeto JSON neste formato (preencha tudo a partir da "
             f"transcrição; listas podem ter vários itens):\n{ATA_SKELETON}")
     attempts = [  # (format, temperatura, dica de formato no prompt)
@@ -799,6 +1028,14 @@ def chunk_lines(lines, budget):
 
 def generate_ata(lines, cfg, lang, status):
     """Map-reduce: extrai por trecho e consolida, respeitando o contexto do modelo."""
+    lines = [gloss_dates(ln, lang) for ln in lines]
+    end = "\n\n" + IN_LANG.get(lang, IN_LANG["português"])
+
+    def done(ata):
+        if text_lang(ata_text(ata)) not in (None, lang):
+            status("Traduzindo a ata…")
+        return drop_repeated_decisions(ensure_lang(cfg, ata, lang))
+
     chunks = chunk_lines(lines, cfg["chunk_tokens"])
     if not chunks:
         raise LLMError("Transcrição vazia.")
@@ -807,8 +1044,9 @@ def generate_ata(lines, cfg, lang, status):
     try:
         if len(chunks) == 1:
             status("Gerando ata…")
-            return llm_json(cfg, lang, "Redija a ata desta reunião a partir da transcrição:\n\n" + "\n".join(chunks[0]),
-                            spk, gloss)
+            return done(llm_json(
+                cfg, lang, "Redija a ata desta reunião a partir da transcrição:\n\n" + "\n".join(chunks[0]) + end,
+                spk, gloss))
 
         parts = []
         for i, ch in enumerate(chunks, 1):
@@ -816,7 +1054,7 @@ def generate_ata(lines, cfg, lang, status):
             parts.append(llm_json(
                 cfg, lang,
                 f"Trecho {i} de {len(chunks)} de uma reunião. Extraia as informações deste trecho "
-                "(título e resumo referem-se só a ele):\n\n" + "\n".join(ch),
+                "(título e resumo referem-se só a ele):\n\n" + "\n".join(ch) + end,
                 spk, gloss,
             ))
 
@@ -847,16 +1085,13 @@ def generate_ata(lines, cfg, lang, status):
                     "Abaixo estão extrações parciais (JSON) de trechos CONSECUTIVOS da mesma reunião. "
                     "Consolide numa ata única: una tópicos repetidos, remova duplicatas, mantenha todas "
                     "as ações distintas com seus responsáveis e prazos, escreva um título geral e um "
-                    "resumo geral de 3 a 6 frases.\n\n" + body,
+                    "resumo geral de 3 a 6 frases.\n\n" + body + end,
                     spk, gloss,
                 ))
             parts = merged
-        return parts[0]
+        return done(parts[0])
     finally:
-        try:  # libera a VRAM
-            ollama_request(cfg, "/api/generate", {"model": cfg["llm_model"], "keep_alive": 0}, timeout=30)
-        except LLMError:
-            pass
+        unload_llm(cfg)  # libera a VRAM
 
 
 def render_md(ata, lang, meta):

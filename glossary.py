@@ -9,7 +9,7 @@ import os
 import re
 import unicodedata
 
-DEFAULT = """# Siglas, nomes e termos da sua área. Um por linha. Deixe só o que é realmente falado nas reuniões.
+_V1 = """# Siglas, nomes e termos da sua área. Um por linha. Deixe só o que é realmente falado nas reuniões.
 #   SIGLA
 #   SIGLA (significado)
 #   Termo = como o Whisper escreve errado, outra forma errada
@@ -24,6 +24,22 @@ OEE (eficiência global do equipamento)
 EPI (equipamento de proteção individual)
 """
 
+DEFAULT = _V1.replace("PLC (programmable logic controller)", "PLC (programmable logic controller) = PRC") + """OPC UA
+NR-12
+Mech-Mind = MacMind, Mac Mind, MacMai, Mec Mind, Mechmind
+# Termos em chinês: dica usada só em falas em chinês. No máximo 12; lista longa piora o resultado.
+参数
+零件
+超时
+曝光
+反光
+固件
+误判
+镀锌板
+偏振滤镜
+支架
+"""
+
 # Dica + resposta dividem os 448 tokens do Whisper: lista longa demais cortaria o fim das falas.
 MAX_PROMPT_CHARS = 240
 LINE_RE = re.compile(r"^(?P<term>[^=(（]+?)\s*(?:[(（](?P<mean>[^)）]*)[)）])?\s*(?:=\s*(?P<alias>.*))?$")
@@ -32,6 +48,7 @@ COMMON = set("""a e o as os um do da de em no na se me te eu ele ela mes pos dos
 foi vai sao ser ter ver api apis and are the for you can all it is in on at to of or an be by we he she his her
 not but may him has had was our out use one two new now any ali aqui pra pro que qual sim nao tem bom boa dia
 cor par pe pa ia io ai oi ok sol sal mal mar lar fim gas ate so la ca ate cm mm km kg""".split())
+CJK = re.compile(r"[\u3400-\u9fff]")
 _EDGE_L, _EDGE_R = r"(?<![A-Za-zÀ-ÿ0-9])", r"(?![A-Za-zÀ-ÿ0-9])"
 
 
@@ -76,17 +93,25 @@ class Glossary:
         # em chinês não há espaço entre palavras: só exige fronteira contra letras latinas
         return re.compile(_EDGE_L + body + _EDGE_R, re.IGNORECASE)
 
-    def hotwords(self, names=()):
+    def hotwords(self, names=(), lang=None):
+        """Dica para o Whisper. Em falas em chinês vão só os termos em chinês, e poucos: medido em gravações,
+        12 termos acertam bem mais que a lista inteira misturada com siglas."""
+        zh = self.zh_terms()
+        if lang == "zh" and zh:
+            return ", ".join(zh[:12])
         out, n = [], 0
-        for t in dict.fromkeys([*names, *(t for t, _ in self.terms)]):
+        for t in dict.fromkeys([*names, *(t for t, _ in self.terms if not CJK.search(t))]):
             if n + len(t) + 2 > MAX_PROMPT_CHARS:
                 break
             out.append(t)
             n += len(t) + 2
         return ", ".join(out) or None
 
+    def zh_terms(self):
+        return [t for t, _ in self.terms if CJK.search(t)]
+
     def used(self):
-        """Quantos termos cabem na dica do Whisper."""
+        """Quantos termos (fora os em chinês) cabem na dica do Whisper."""
         h = self.hotwords()
         return len(h.split(", ")) if h else 0
 
@@ -102,6 +127,12 @@ class Glossary:
             rest, n = re.subn(_EDGE_L + re.escape(t) + _EDGE_R, " ", rest, flags=re.IGNORECASE)
             found += bool(n)
         return found >= 4 and not re.sub(r"[\W_]+", "", rest)
+
+    def only_terms(self, text):
+        """True se o texto é feito só de termos do glossário."""
+        for t, _ in sorted(self.terms, key=lambda x: -len(x[0])):
+            text = re.sub(_EDGE_L + re.escape(t) + _EDGE_R, " ", text, flags=re.IGNORECASE)
+        return not re.sub(r"[\W_]+", "", text)
 
     def for_llm(self, text):
         """Só os termos que aparecem no trecho (mantém o prompt curto)."""
@@ -125,7 +156,14 @@ def read_text(app_dir):
             pass
         return DEFAULT
     with open(p, encoding="utf-8-sig", errors="replace") as f:
-        return f.read()
+        text = f.read()
+    if text.strip() == _V1.strip():  # arquivo padrão antigo, nunca editado: ganha os termos novos
+        try:
+            write_text(app_dir, DEFAULT)
+        except OSError:
+            pass
+        return DEFAULT
+    return text
 
 
 def write_text(app_dir, text):
