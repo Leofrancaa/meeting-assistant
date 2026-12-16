@@ -5,27 +5,27 @@ Um termo por linha:
     MES (sistema de execução da manufatura)     <- o significado ajuda a LLM na ata
     Mech-Mind = mequimaind, mec mind            <- escritas erradas do Whisper a corrigir
 """
+import hashlib
 import os
 import re
 import unicodedata
 
-_V1 = """# Siglas, nomes e termos da sua área. Um por linha. Deixe só o que é realmente falado nas reuniões.
+DEFAULT = """# Siglas, nomes e termos da sua área. Um por linha. Deixe só o que é realmente falado nas reuniões.
 #   SIGLA
 #   SIGLA (significado)
 #   Termo = como o Whisper escreve errado, outra forma errada
 BYD
 CLP (controlador lógico programável)
-PLC (programmable logic controller)
+PLC (programmable logic controller) = PRC
 KPI (indicador de desempenho)
 MES (sistema de execução da manufatura)
 ERP
 SAP
 OEE (eficiência global do equipamento)
 EPI (equipamento de proteção individual)
-"""
-
-DEFAULT = _V1.replace("PLC (programmable logic controller)", "PLC (programmable logic controller) = PRC") + """OPC UA
-NR-12
+OPC UA
+NR-12 (norma de segurança de máquinas; é uma norma, não um setor nem uma pessoa)
+switch (equipamento de rede) = suíte
 Mech-Mind = MacMind, Mac Mind, MacMai, Mec Mind, Mechmind
 # Termos em chinês: dica usada só em falas em chinês. No máximo 12; lista longa piora o resultado.
 参数
@@ -39,6 +39,8 @@ Mech-Mind = MacMind, Mac Mind, MacMai, Mec Mind, Mechmind
 偏振滤镜
 支架
 """
+# padrões de versões anteriores: se o arquivo nunca foi editado, ganha o padrão novo
+_OLD_DEFAULTS = {"45808322b35e597347b41511990a595ab28e04d5", "a7a51bb65788561499df9ddd4fc6b24bbd0c5fe5"}
 
 # Dica + resposta dividem os 448 tokens do Whisper: lista longa demais cortaria o fim das falas.
 MAX_PROMPT_CHARS = 240
@@ -157,7 +159,7 @@ def read_text(app_dir):
         return DEFAULT
     with open(p, encoding="utf-8-sig", errors="replace") as f:
         text = f.read()
-    if text.strip() == _V1.strip():  # arquivo padrão antigo, nunca editado: ganha os termos novos
+    if hashlib.sha1(text.strip().encode()).hexdigest() in _OLD_DEFAULTS:
         try:
             write_text(app_dir, DEFAULT)
         except OSError:

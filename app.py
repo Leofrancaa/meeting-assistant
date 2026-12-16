@@ -659,7 +659,10 @@ def system_prompt(lang, speakers=False, gloss=""):
             f"Caso contrário use \"{L['nd']}\".\n") +
         "- Nomes: escreva só o nome, sem cargo, sem parênteses e sem juntar dois nomes.\n"
         "- Ações: inclua TODA tarefa combinada, mesmo dita de passagem e mesmo sem dono "
-        f"(nesse caso o responsável é \"{L['nd']}\").\n"
+        f"(nesse caso o responsável é \"{L['nd']}\"). "
+        "Ex.: 'só falta calibrar o robô', sem dizer quem, é uma ação sem dono.\n"
+        "- Pendências: tudo que ficou sem resposta, sem data ou aguardando aprovação de alguém. Não repita o "
+        "mesmo assunto com outras palavras.\n"
         "- O que ainda vai ser feito fica no futuro ('vai abrir o chamado'), nunca no passado.\n"
         f"- Prazo: só se mencionado; senão \"{L['nd']}\".\n"
         "- Datas e dias da semana: copie como foram ditos, sem recalcular nem trocar o dia. Em chinês o mês "
@@ -813,6 +816,19 @@ def gloss_dates(line, lang):
         keys = ["segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo"]
         line = _PT_DAY.sub(lambda m: f"{m[0]} ({days[keys.index(next(g for g in m.groups() if g).lower())]})", line)
     return line
+
+
+# siglas que mudam de idioma; a LLM costuma deixar a versão em português
+_TERMS = {"English": {"CLP": "PLC", "CLPs": "PLCs", "TI": "IT"}, "中文": {"CLP": "PLC", "TI": "IT"}}
+
+
+def localize_terms(ata, lang):
+    table = _TERMS.get(lang)
+    if not table:
+        return ata
+    rx = re.compile(r"(?<![A-Za-z0-9])(" + "|".join(sorted(table, key=len, reverse=True)) + r")(?![A-Za-z0-9])")
+    fixed = map_text(ata, lambda t: re.sub(r"\b([Aa]) (?=IT\b)", r"\1n ", rx.sub(lambda m: table[m[1]], t)))
+    return {**fixed, "acoes": [{**a, "responsavel": b["responsavel"]} for a, b in zip(fixed["acoes"], ata["acoes"])]}
 
 
 def drop_repeated_decisions(ata):
@@ -1034,7 +1050,7 @@ def generate_ata(lines, cfg, lang, status):
     def done(ata):
         if text_lang(ata_text(ata)) not in (None, lang):
             status("Traduzindo a ata…")
-        return drop_repeated_decisions(ensure_lang(cfg, ata, lang))
+        return localize_terms(drop_repeated_decisions(ensure_lang(cfg, ata, lang)), lang)
 
     chunks = chunk_lines(lines, cfg["chunk_tokens"])
     if not chunks:
