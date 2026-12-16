@@ -137,6 +137,7 @@ select{width:100%;padding:9px 12px;border:1px solid var(--border-2);border-radiu
 .badge.rec{background:var(--rec-soft);color:var(--rec)}
 .badge.ok{background:var(--ok-soft);color:var(--ok)}
 .badge.err{background:var(--rec-soft);color:var(--rec)}
+.badge.warn{background:var(--warn-soft);color:var(--warn)}
 .badge.idle{background:var(--panel-2);color:var(--muted)}
 .badge .pulse{width:7px;height:7px;border-radius:50%;background:currentColor;animation:pulse 1.2s infinite}
 @keyframes pulse{0%{box-shadow:0 0 0 0 currentColor;opacity:1}70%{box-shadow:0 0 0 6px transparent;opacity:.6}100%{opacity:1}}
@@ -233,7 +234,12 @@ select{width:100%;padding:9px 12px;border:1px solid var(--border-2);border-radiu
 .spk-row small{text-align:right;color:var(--muted);white-space:nowrap;font-size:11.5px}
 .spk-f{display:flex;align-items:center;gap:10px;margin-top:8px;flex-wrap:wrap;font-size:12.5px;color:var(--muted)}
 .spk-f label{display:flex;gap:6px;align-items:center;cursor:pointer}
-.spk{display:block;font-size:12px;font-weight:700;margin-bottom:1px}
+.spk{display:table;font-size:12px;font-weight:700;margin-bottom:1px;border:0;background:none;padding:0;cursor:pointer;text-align:left}
+.spk:hover{text-decoration:underline}
+#spkMenu{position:fixed;right:auto;top:auto;min-width:180px;max-height:260px;overflow:auto;z-index:40}
+#spkMenu button{display:flex;gap:8px;align-items:center;width:100%;border:0;background:none;padding:6px 8px;border-radius:7px;cursor:pointer;font-size:13px;text-align:left}
+#spkMenu button:hover{background:var(--panel-2)}
+#spkMenu small{display:block;padding:4px 8px 6px;color:var(--muted)}
 .setup{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:16px;font-size:13px;color:var(--muted)}
 .setup label{display:flex;align-items:center;gap:8px}
 .setup select{width:auto;padding:7px 10px;color:var(--text)}
@@ -413,6 +419,7 @@ dialog textarea:focus{border-color:var(--accent)}
   <div class="dlg-f"><span class="small muted">Usa o microfone selecionado na tela inicial.</span><span class="spacer"></span><button class="btn" data-close>Fechar</button></div>
 </dialog>
 <datalist id="voiceNames"></datalist>
+<div id="spkMenu" class="menu-pop hidden"></div>
 <div id="toasts"></div>
 
 <script>
@@ -430,7 +437,7 @@ const L = {
 };
 const PHASES = {
   starting:["Iniciando",""], decoding:["Lendo áudio",""], loading:["Carregando modelo",""],
-  transcribing:["Transcrevendo",""], refining:["Revisando",""], speakers:["Identificando falantes",""], recording:["Gravando","rec"], stopping:["Finalizando","rec"],
+  transcribing:["Transcrevendo",""], refining:["Revisando",""], speakers:["Identificando falantes",""], review:["Confira quem falou","warn"], recording:["Gravando","rec"], stopping:["Finalizando","rec"],
   loaded:["Transcrição carregada",""], ata:["Gerando ata",""], done:["Concluído","ok"],
   error:["Erro","err"], cancelled:["Cancelado","idle"], empty:["Sem fala","idle"], idle:["Parado","idle"],
   uploading:["Enviando arquivo",""], hist:["Salva","ok"], "hist-noata":["Sem ata","idle"],
@@ -551,7 +558,7 @@ async function openHist(id) {
   $("#subtitle").textContent = a?.meta ? [a.meta.data, a.meta.fonte, a.meta.duracao].filter(Boolean).join(" · ") : id;
   setProgress(a ? "hist" : "hist-noata", a ? "Reunião salva" : "A transcrição está salva, mas ainda não tem ata.", null);
   renderTranscript(m.lines, false);
-  renderSpeakers(id, m.speakers, false);
+  renderSpeakers(id, m.speakers);
   renderAta(a, a ? null : "noata");
   setActions(id, m.files, !!a);
   renderHistory();
@@ -577,9 +584,9 @@ function onEvent(ev) {
       break;
     case "phase":
       if (!live) return; live.phase = ev.phase; Object.assign(live, ev.extra || {});
-      if (view.mode === "live") { renderProgressLive(); renderHeaderLive(); lockSpeakers(isBusy()); if (!live.ata) renderAta(null, ataPlaceholder()) }
+      if (view.mode === "live") { renderProgressLive(); renderHeaderLive(); labelSave(); if (!live.ata) renderAta(null, ataPlaceholder()) }
       if (ev.phase === "error") toast(ev.extra?.error || "Erro no processamento.", true);
-      if (["done","error","cancelled","empty"].includes(ev.phase)) { loadHistory(); if (ev.phase === "done") toast("Ata pronta.") }
+      if (["done","error","cancelled","empty","review"].includes(ev.phase)) { loadHistory(); if (ev.phase === "review") { $("#tr").scrollTop = 0; toast("Transcrição pronta. Confira quem falou.") } if (ev.phase === "done") toast("Ata pronta.") }
       if (ev.phase === "recording" || ev.phase === "transcribing") loadHistory();
       break;
     case "line":
@@ -588,7 +595,7 @@ function onEvent(ev) {
       break;
     case "lines":
       if (!live) return; live.lines = ev.lines; live.speakers = ev.speakers || [];
-      if (view.mode === "live") { renderTranscript(live.lines, false); renderSpeakers(live.id, live.speakers, isBusy()) }
+      if (view.mode === "live") { renderTranscript(live.lines, false); renderSpeakers(live.id, live.speakers) }
       break;
     case "warn":
       toast(ev.msg, true);
@@ -607,7 +614,7 @@ function renderLive() {
   renderHeaderLive();
   renderProgressLive();
   renderTranscript(live.lines, true);
-  renderSpeakers(live.id, live.speakers, isBusy());
+  renderSpeakers(live.id, live.speakers);
   renderAta(live.ata, live.ata ? null : ataPlaceholder());
 }
 function renderHeaderLive() {
@@ -615,7 +622,7 @@ function renderHeaderLive() {
   $("#title").textContent = a?.titulo || (live.kind === "mic" ? "Gravação ao vivo" : live.fonte || "Processando");
   $("#subtitle").textContent = a?.meta ? [a.meta.data, a.meta.fonte, a.meta.duracao].filter(Boolean).join(" · ")
     : (live.started_at ? "Iniciado às " + new Date(live.started_at).toLocaleTimeString("pt-BR", {hour:"2-digit", minute:"2-digit"}) : "");
-  if (live.id && (live.ata || ["error","cancelled"].includes(live.phase)))
+  if (live.id && (live.ata || ["error","cancelled","review"].includes(live.phase)))
     setActions(live.id, ["transcricao.txt", ...(live.ata ? ["ata.pdf","ata.md","ata.json"] : []), ...(live.kind === "mic" ? ["gravacao.wav"] : [])], !!live.ata);
   else $("#ataActions").classList.add("hidden");
 }
@@ -625,6 +632,7 @@ function ataPlaceholder() {
   if (!live) return null;
   if (live.phase === "ata") return "gen";
   if (TR_PHASES.has(live.phase)) return "wait";
+  if (live.phase === "review") return "review";
   if (live.phase === "error") return "err";
   if (live.phase === "empty") return "empty";
   if (live.phase === "cancelled") return "cancel";
@@ -649,7 +657,7 @@ function setProgress(phase, status, progress) {
   else if (progress == null) { bar.classList.add("ind"); fill.style.width = "" }
   else fill.style.width = Math.max(2, progress * 100) + "%";
 
-  const st = phase === "speakers" ? 1 : TR_PHASES.has(phase) ? 0 : phase === "ata" ? 2 : ["done","hist"].includes(phase) ? 4 : phase === "hist-noata" ? 2 : -1;
+  const st = phase === "speakers" || phase === "review" ? 1 : TR_PHASES.has(phase) ? 0 : phase === "ata" ? 2 : ["done","hist"].includes(phase) ? 4 : phase === "hist-noata" ? 2 : -1;
   $("#steps").classList.toggle("hidden", st < 0 && !["error"].includes(phase));
   document.querySelectorAll("#steps li").forEach((li, i) => {
     li.className = i < st ? "done" : i === st && st < 4 ? "now" : "";
@@ -686,14 +694,14 @@ $("#liveItem").addEventListener("click", showLive);
 
 /* ------------------------------------------------------------------ transcrição */
 const LINE_RE = /^\[(\d+:\d+:\d+)\]\s*\[([\w-]+)\]\s*(?:\[([^\]]+)\]\s*)?(.*)$/;
-function lineEl(raw, fresh) {
+function lineEl(raw, fresh, i) {
   const m = raw.match(LINE_RE);
   const div = document.createElement("div");
   div.className = "ln" + (fresh ? " new" : "");
   const [ts, lg, who, tx] = m ? [m[1].replace(/^00:/, ""), m[2], m[3] || "", m[4]] : ["", "", "", raw];
   const key = ["pt","en","zh"].includes(lg) ? lg : "other";
   div.dataset.lang = key; div.dataset.text = (who + " " + tx).toLowerCase();
-  div.innerHTML = `<span class="ts">${esc(ts)}</span><span class="lang ${key}">${esc(lg || "—")}</span><span>${who ? `<span class="spk" style="color:${colorOf(who)}">${esc(who)}</span>` : ""}<span class="tx">${esc(tx)}</span></span>`;
+  div.innerHTML = `<span class="ts">${esc(ts)}</span><span class="lang ${key}">${esc(lg || "—")}</span><span>${who ? `<button class="spk" data-i="${i ?? ""}" title="Trocar a pessoa desta fala" style="color:${colorOf(who)}">${esc(who)}</button>` : ""}<span class="tx">${esc(tx)}</span></span>`;
   applyFilter(div);
   return div;
 }
@@ -707,7 +715,7 @@ function renderTranscript(lines, isLive) {
     tr.innerHTML = `<div class="empty-state"><div><div class="ic">${icon("i-wave")}</div><b>${esc(msg[0])}</b>${esc(msg[1])}</div></div>`;
   } else {
     const frag = document.createDocumentFragment();
-    lines.forEach(l => frag.append(lineEl(l, false)));
+    lines.forEach((l, i) => frag.append(lineEl(l, false, i)));
     tr.append(frag);
     if (isLive) tr.scrollTop = tr.scrollHeight;
   }
@@ -776,6 +784,7 @@ function renderAta(a, placeholder) {
       err: ["Ata não gerada", (live?.error || "Veja o erro acima.") + " A transcrição ficou salva no histórico."],
       empty: ["Nada para resumir", "Nenhuma fala foi reconhecida no áudio."],
       cancel: ["Cancelado", "A transcrição parcial ficou salva no histórico."],
+      review: ["Confira quem falou", "Dê o nome de cada pessoa na transcrição e clique em “Salvar e gerar ata”. Se uma fala estiver com a pessoa errada, clique no nome dela para trocar."],
       noata: ["Ainda sem ata", "Escolha o idioma acima e gere a ata desta transcrição."],
     }[placeholder] || ["Ata", ""];
     const skel = placeholder === "gen" ? `<div class="skel" style="width:100%;max-width:520px;margin:18px auto 0"><i style="width:60%"></i><i></i><i style="width:85%"></i><i style="width:70%"></i></div>` : "";
@@ -849,26 +858,28 @@ $("#pdfBtn").addEventListener("click", async () => {
 
 /* ------------------------------------------------------------------ falantes */
 const player = new Audio();
-function renderSpeakers(id, list, busy) {
+let spkList = [], menuAt = 0;
+function renderSpeakers(id, list) {
   const box = $("#spkBox");
+  spkList = list || []; $("#spkMenu").classList.add("hidden");
   player.pause();
   box.classList.toggle("hidden", !list?.length);
   if (!list?.length) { box.innerHTML = ""; return }
   const unnamed = list.filter(s => !s.name).length;
   box.innerHTML = `<div class="spk-h"><b>${list.length === 1 ? "1 pessoa" : list.length + " pessoas"} na conversa</b>${
-      unnamed ? "Ouça o trecho e dê o nome. Nomes iguais viram uma pessoa só." : ""}</div>` +
+      unnamed ? "Ouça o trecho e dê o nome. Nomes iguais viram uma pessoa só. Fala com a pessoa errada? Clique no nome dela na transcrição." : ""}</div>` +
     list.map(s => `<div class="spk-row">${avatar(s.name || s.label, false, s.name ? "" : String(s.id))}
-      <button class="play" data-n="${s.id}" title="Ouvir um trecho" aria-label="Ouvir ${esc(s.label)}">▶</button>
+      <button class="play" ${s.can_remember ? "" : "disabled"} data-n="${s.id}" title="Ouvir um trecho" aria-label="Ouvir ${esc(s.label)}">▶</button>
       <input class="inp" data-id="${s.id}" list="voiceNames" maxlength="60" placeholder="${esc(s.label)}" aria-label="Nome de ${esc(s.label)}" value="${esc(s.name || "")}">
       <small>${s.auto ? `reconhecido pela voz · ` : ""}${fmtDur(s.dur)}</small></div>`).join("") +
     `<div class="spk-f"><label><input type="checkbox" id="spkRemember" checked>Lembrar estas vozes nas próximas reuniões</label>
-      <span class="spacer"></span><button class="btn sm primary" id="spkSave">Salvar nomes</button></div>`;
+      <span class="spacer"></span><button class="btn sm primary" id="spkSave"></button></div>`;
   box.dataset.id = id;
-  lockSpeakers(busy);
+  labelSave();
 }
-function lockSpeakers(busy) {
-  const b = $("#spkSave"); if (!b) return;
-  b.disabled = busy; b.title = busy ? "Disponível quando a ata terminar" : "";
+function labelSave() {
+  const hasAta = view.mode === "hist" ? !!view.data?.ata : !!live?.ata || live?.phase === "ata";
+  const b = $("#spkSave"); if (b) b.textContent = hasAta ? "Salvar nomes" : "Salvar e gerar ata";
 }
 $("#spkBox").addEventListener("click", async e => {
   const id = $("#spkBox").dataset.id, p = e.target.closest(".play");
@@ -884,10 +895,43 @@ $("#spkBox").addEventListener("click", async e => {
   try {
     const r = await post(`/api/meetings/${encodeURIComponent(id)}/speakers`, {names, remember: $("#spkRemember").checked});
     loadVoices(); loadHistory();
+    if (r.generating) { toast("Nomes salvos. A ata já vai sair com eles."); return }
     await openHist(id);
-    if (r.regen) { toast("Nome trocado. Refazendo a ata…"); regen(r.ata?.meta?.idioma) }
+    if (!r.ata) { if (r.busy) toast("Nomes salvos. Gere a ata quando o processamento atual terminar."); else regen() }
+    else if (r.regen && r.busy) toast("Nome trocado. Clique em Regerar quando o processamento atual terminar.");
+    else if (r.regen) { toast("Nome trocado. Refazendo a ata…"); regen(r.ata?.meta?.idioma) }
     else toast("Nomes aplicados na transcrição e na ata.");
   } catch (err) { toast(err.message, true); e.target.disabled = false }
+});
+
+/* trocar a pessoa de uma fala */
+$("#tr").addEventListener("click", e => {
+  const b = e.target.closest(".spk"), menu = $("#spkMenu");
+  if (!b || !b.dataset.i || !spkList.length) return;
+  e.stopPropagation();
+  menu.dataset.i = b.dataset.i; menu.dataset.text = b.parentElement.querySelector(".tx").textContent;
+  menu.innerHTML = `<small>Quem disse esta fala?</small>` + spkList.map(s => `<button data-s="${s.id}">${avatar(s.name || s.label, false, s.name ? "" : String(s.id))}${esc(s.name || s.label)}</button>`).join("")
+    + `<button data-s="0">${avatar("", true)}Outra pessoa</button>`;
+  menu.classList.remove("hidden"); menuAt = Date.now();
+  const r = b.getBoundingClientRect();
+  menu.style.left = r.left + "px";
+  menu.style.top = Math.min(r.bottom + 4, innerHeight - menu.offsetHeight - 10) + "px";
+});
+$("#tr").addEventListener("scroll", () => { if (Date.now() - menuAt > 300) $("#spkMenu").classList.add("hidden") });
+document.addEventListener("click", () => $("#spkMenu").classList.add("hidden"));
+$("#spkMenu").addEventListener("click", async e => {
+  const b = e.target.closest("[data-s]"), menu = $("#spkMenu"); if (!b) return;
+  const id = $("#spkBox").dataset.id, top = $("#tr").scrollTop;
+  const typed = {}; document.querySelectorAll("#spkBox .inp").forEach(i => typed[i.dataset.id] = i.value);
+  try {
+    const r = await post(`/api/meetings/${encodeURIComponent(id)}/line`, {index: +menu.dataset.i, text: menu.dataset.text, speaker: +b.dataset.s});
+    if (view.mode === "hist") { view.data = r; renderTranscript(r.lines, false); renderSpeakers(id, r.speakers) }
+    else { live.lines = r.lines; live.speakers = r.speakers; renderTranscript(r.lines, false); renderSpeakers(id, r.speakers) }
+    document.querySelectorAll("#spkBox .inp").forEach(i => { if (typed[i.dataset.id]) i.value = typed[i.dataset.id] });  // nomes digitados e ainda não salvos
+    $("#tr").scrollTop = top;
+    if (r.generating) toast("Fala corrigida. A ata vai ser refeita com ela.");
+    else if (r.ata) toast("Fala corrigida. Clique em Regerar para atualizar a ata.");
+  } catch (err) { toast(err.message, true) }
 });
 
 /* ------------------------------------------------------------------ vozes e glossário */

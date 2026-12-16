@@ -117,7 +117,7 @@ def _solo(segs):
     return out
 
 
-def _cuts(audio, s, e, min_piece=1.0, max_piece=4.0):
+def quiet_cuts(audio, s, e, min_piece=1.0, max_piece=4.0):
     """Pontos de corte nas micropausas entre s e e (segundos)."""
     hop = SR // 100
     x = audio[int(s * SR):int(e * SR)]
@@ -159,7 +159,7 @@ def _split_changes(emb, audio, segs, same=0.5):
     out, X = [], []
     for i, (s, e, k) in enumerate(segs):
         over = [(a, b) for a, b, q in segs[max(0, i - 8):i + 9] if q != k and b > s and a < e]
-        pts = [s] + _cuts(audio, s, e) + [e]
+        pts = [s] + quiet_cuts(audio, s, e) + [e]
         prev = None  # (assinatura acumulada, duração) do último trecho emitido
         for a, b in zip(pts, pts[1:]):
             parts = [(a, b)]

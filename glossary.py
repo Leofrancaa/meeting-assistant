@@ -76,9 +76,9 @@ class Glossary:
         # em chinês não há espaço entre palavras: só exige fronteira contra letras latinas
         return re.compile(_EDGE_L + body + _EDGE_R, re.IGNORECASE)
 
-    def hotwords(self):
+    def hotwords(self, names=()):
         out, n = [], 0
-        for t, _ in self.terms:
+        for t in dict.fromkeys([*names, *(t for t, _ in self.terms)]):
             if n + len(t) + 2 > MAX_PROMPT_CHARS:
                 break
             out.append(t)

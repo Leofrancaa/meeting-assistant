@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 import glossary
+from diarize import quiet_cuts
 
 SR = 16000
 FROZEN = getattr(sys, "frozen", False)
@@ -96,6 +97,7 @@ DEFAULT_CONFIG = {
     "use_context": True,  # passa a fala anterior ao Whisper como contexto
     "final_pass": True,  # microfone: retranscreve a gravação inteira ao parar
     "diarization": True,  # identifica quem fala (interface web)
+    "review_speakers": True,  # alguém sem nome: espera você conferir os nomes antes de gerar a ata
     "diar_similarity": 0.38,  # menor = junta mais vozes (menos falantes); maior = separa mais
     "voice_threshold": 0.5,  # similaridade mínima para reconhecer uma voz cadastrada
 }
@@ -189,6 +191,15 @@ HALLUCINATION_RE = re.compile(
     r"^(inscreva-se|subscribe)\b.{0,30}$", re.IGNORECASE)
 
 
+def voice_names():
+    """Nomes das vozes cadastradas: quem participa costuma ser citado."""
+    try:
+        with open(os.path.join(APP_DIR, "vozes.json"), encoding="utf-8") as f:
+            return list(json.load(f))[:12]
+    except (OSError, ValueError):
+        return []
+
+
 class Transcriber:
     def __init__(self, cfg, status):
         from faster_whisper import WhisperModel
@@ -196,6 +207,7 @@ class Transcriber:
         self.cfg = cfg
         self.langs = [l.strip() for l in cfg["languages"] if l.strip()]
         self.gloss = glossary.load(APP_DIR)
+        self.hot = self.gloss.hotwords(voice_names())
         self.ctx = {}  # idioma -> (fim em s, última fala), usado como contexto
         model_name = resolve_whisper_model(cfg["whisper_model"])
         dev = cfg["device"]
@@ -218,16 +230,40 @@ class Transcriber:
                 log.warning("Falha ao carregar em %s: %s", device, e)
         raise RuntimeError(f"Não foi possível carregar o Whisper: {last}")
 
-    def _pick_lang(self, audio):
+    def lang_probs(self, audio):
+        """{idioma: probabilidade} só com os idiomas da config."""
         if len(self.langs) == 1:
-            return self.langs[0]
+            return {self.langs[0]: 1.0}
         try:
             _, _, probs = self.model.detect_language(audio)
         except Exception as e:
             log.warning("detect_language falhou: %s", e)
-            return None
-        allowed = {l: p for l, p in probs if l in self.langs}
+            return {}
+        return {l: p for l, p in probs if l in self.langs}
+
+    def _pick_lang(self, audio):
+        allowed = self.lang_probs(audio)
         return max(allowed, key=allowed.get) if allowed else None
+
+    def redo(self, audio, offset, lang):
+        """Transcreve de novo uma fala num idioma definido, sem contexto. Devolve o texto."""
+        self.ctx.clear()
+        return (" " if lang != "zh" else "").join(g.text for g in self._transcribe_run(audio, offset, lang)).strip()
+
+    def _split_langs(self, audio, s, e):
+        """Quem emenda um idioma no outro ("…by Thursday. Resumindo, …") não faz pausa de 250 ms.
+        Em regiões longas compara o idioma do começo e do fim; se mudar, divide nas micropausas."""
+        if e - s < 5 * SR:
+            return [[s, e, None]]
+        pts = [s] + [int(c * SR) for c in quiet_cuts(audio, s / SR, e / SR, 1.2, 6.0)] + [e]
+        if len(pts) < 3:
+            return [[s, e, None]]
+        parts = [[a, b, None] for a, b in zip(pts, pts[1:])]
+        first, last = self._pick_lang(audio[pts[0]:pts[1]]), self._pick_lang(audio[pts[-2]:pts[-1]])
+        if first == last:
+            return [[s, e, first]]
+        parts[0][2], parts[-1][2] = first, last
+        return parts  # o meio é detectado em _lang_runs
 
     def _lang_runs(self, audio):
         """Divide o trecho em blocos de idioma único: detecta o idioma em cada região de fala
@@ -244,12 +280,14 @@ class Transcriber:
         except Exception as e:
             log.warning("VAD (idiomas) falhou: %s", e)
             ts = []
-        if len(ts) <= 1:
+        if not ts:
             return [(0, n, self._pick_lang(audio))]
 
-        regs = [[t["start"], t["end"], None] for t in ts]
-        for r in regs:  # < 1 s: detecção pouco confiável, herda do vizinho
-            if r[1] - r[0] >= SR:
+        regs = []
+        for t in ts:
+            regs += self._split_langs(audio, t["start"], t["end"])
+        for r in regs:  # < 0,4 s ("é", "tá"): curto demais para detectar, herda do vizinho
+            if r[2] is None and r[1] - r[0] >= 0.4 * SR:
                 r[2] = self._pick_lang(audio[r[0]:r[1]])
         last = None
         for r in regs:
@@ -304,7 +342,7 @@ class Transcriber:
             vad_parameters={"min_silence_duration_ms": 500},
             condition_on_previous_text=False,
             initial_prompt=self._prompt(lang, offset),
-            hotwords=self.gloss.hotwords(),
+            hotwords=self.hot,
             word_timestamps=words,
         )
         lang = lang or info.language
@@ -321,7 +359,8 @@ class Transcriber:
                 log.info("Descartado (alucinação provável): %s", text)
                 continue
             text = self.gloss.fix(text)
-            if s.avg_logprob > -0.7:  # fala duvidosa não vira contexto, para não propagar erro
+            # fala duvidosa, curta ou toda em maiúsculas não vira contexto, para não propagar erro
+            if s.avg_logprob > -0.7 and s.end - s.start >= 1.5 and not text.isupper():
                 self.ctx[lang] = (offset + s.end, text)
             else:
                 self.ctx.pop(lang, None)
@@ -556,7 +595,7 @@ SPK_LINE_RE = re.compile(r"^\[\d+:\d+:\d+\]\s*\[[\w-]+\]\s*\[([^\]]+)\]")
 def system_prompt(lang, speakers=False, gloss=""):
     L = LABELS.get(lang, LABELS["português"])
     return (
-        "Você é um secretário executivo que redige atas de reunião.\n"
+        "Sua tarefa é redigir a ata de uma reunião.\n"
         "A transcrição foi gerada por reconhecimento de fala automático e pode MISTURAR português, "
         "inglês e chinês, com erros de reconhecimento. " + (
             "Cada linha tem [tempo] [idioma] [quem fala] fala.\n" if speakers else
@@ -578,8 +617,12 @@ def system_prompt(lang, speakers=False, gloss=""):
             "- Responsável: atribua só quando a transcrição indicar claramente quem fará "
             f"(nome citado, 'fica com o X', 'X vai…'). Se alguém assume em 1ª pessoa sem nome, use \"{L['ni']}\". "
             f"Caso contrário use \"{L['nd']}\".\n") +
+        "- Nomes: escreva só o nome, sem cargo, sem parênteses e sem juntar dois nomes.\n"
+        "- Ações: inclua TODA tarefa que alguém assumiu ou recebeu, mesmo dita de passagem.\n"
         f"- Prazo: só se mencionado; senão \"{L['nd']}\".\n"
-        "- Decisões: apenas o que foi efetivamente decidido/acordado.\n"
+        "- Datas e dias da semana: copie como foram ditos, sem recalcular nem trocar o dia. Em chinês o mês "
+        "vem antes do dia (12月11号 = 11 de dezembro).\n"
+        "- Decisões: apenas o que o grupo decidiu ou acordou. Não repita aqui as tarefas das ações.\n"
         + (f"- Significado das siglas: {gloss}. Use a sigla no texto.\n" if gloss else "") +
         "- Não invente nada. Ignore conversa paralela e trechos sem sentido.\n"
         "- Seja conciso e objetivo."

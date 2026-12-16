@@ -98,7 +98,8 @@ Abre `http://127.0.0.1:8765` no navegador (só aceita conexões da própria máq
 Ao fim da transcrição, o app separa as vozes e cada fala sai como `[tempo] [idioma] [pessoa] fala`. Quando alguém diz "deixa comigo", a tarefa vai para quem falou, mesmo sem nome citado.
 
 - **Vozes cadastradas** (tela inicial): grave 15 s de cada pessoa da equipe e ela passa a ser reconhecida sozinha.
-- **Quem não for reconhecido** aparece como "Falante N". Ouça o trecho, escreva o nome e clique em **Salvar nomes**: transcrição, ata e PDF são atualizados na hora. Com "Lembrar estas vozes" marcado, a pessoa é reconhecida da próxima vez.
+- **Quem não for reconhecido** aparece como "Falante N". O app para antes da ata: ouça o trecho, escreva o nome e clique em **Salvar e gerar ata**. Com "Lembrar estas vozes" marcado, a pessoa é reconhecida da próxima vez. Se todo mundo for reconhecido, a ata sai direto.
+- **Fala com a pessoa errada**: clique no nome dela na transcrição e escolha quem falou.
 - **Participantes**: se souber quantas pessoas vão falar, informe; a separação fica mais confiável. O mesmo nome em dois falantes junta os dois.
 
 Roda na CPU (não usa a VRAM) e não precisa de token. Na primeira vez baixa ~33 MB do GitHub para `models\diarizacao\`. Sem internet, copie essa pasta de outra máquina.
@@ -115,7 +116,7 @@ MES (sistema de execução da manufatura)
 Mech-Mind = mequimaind, mec mind
 ```
 
-Os termos viram dica para o Whisper, `B.Y.D.`/`B Y D`/`byd` viram `BYD`, o que vem depois do `=` é corrigido e o significado entre parênteses ajuda a LLM. Cabem uns 240 caracteres na dica (~40 siglas); deixe os mais importantes no topo. A correção vale para a lista toda.
+Os termos viram dica para o Whisper, `B.Y.D.`/`B Y D`/`byd` viram `BYD`, o que vem depois do `=` é corrigido e o significado entre parênteses ajuda a LLM. Os nomes das vozes cadastradas entram na dica sozinhos. Cabem uns 240 caracteres na dica (~40 siglas); deixe os mais importantes no topo. A correção vale para a lista toda.
 
 No microfone, o texto ao vivo é uma prévia. Ao parar, a gravação inteira é transcrita de novo, com trechos mais longos e sem cortes no meio da fala.
 
@@ -151,12 +152,13 @@ Saída em `atas\` ao lado do exe: `*_transcricao.txt`, `*_ata.md`, `*_ata.json`,
 | `use_context` | `true` | passa a fala anterior ao Whisper como contexto |
 | `diarization` | `true` | identifica quem fala (interface web) |
 | `diar_similarity` | 0.38 | aparecem falantes demais: diminua; juntou pessoas diferentes: aumente |
+| `review_speakers` | `true` | com alguém sem nome, espera você conferir antes de gerar a ata |
 | `voice_threshold` | 0.5 | reconheceu a pessoa errada: aumente; não reconhece ninguém: diminua |
 
 ## Como funciona
 
 1. Áudio → Silero VAD separa trechos de fala (pausa > 1,5 s ou até 25 s).
-2. Cada trecho tem o idioma detectado (só entre pt/en/zh) e é transcrito pelo Whisper.
+2. Cada trecho tem o idioma detectado (só entre pt/en/zh) e é transcrito pelo Whisper. Depois de saber quem falou, o idioma das falas curtas é conferido de novo, para o Whisper não traduzir em vez de transcrever.
 3. Em paralelo, na CPU, `diarize.py` separa as vozes (pyannote segmentation 3.0 + WeSpeaker via sherpa-onnx) e compara com as cadastradas.
 4. Whisper é descarregado da GPU.
 5. LLM extrai tópicos/decisões/ações por bloco de transcrição e depois consolida numa ata única (map-reduce, para caber em 4 GB de VRAM).
