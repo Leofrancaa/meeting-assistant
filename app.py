@@ -22,9 +22,11 @@ import traceback
 import urllib.error
 import urllib.request
 import wave
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
+
+import glossary
 
 SR = 16000
 FROZEN = getattr(sys, "frozen", False)
@@ -91,6 +93,11 @@ DEFAULT_CONFIG = {
     "chunk_tokens": 2500,
     "ata_language": "português",
     "output_dir": "atas",
+    "use_context": True,  # passa a fala anterior ao Whisper como contexto
+    "final_pass": True,  # microfone: retranscreve a gravação inteira ao parar
+    "diarization": True,  # identifica quem fala (interface web)
+    "diar_similarity": 0.38,  # menor = junta mais vozes (menos falantes); maior = separa mais
+    "voice_threshold": 0.5,  # similaridade mínima para reconhecer uma voz cadastrada
 }
 
 
@@ -169,12 +176,17 @@ class Seg:
     end: float
     lang: str
     text: str
+    words: list = field(default_factory=list)  # [(início, fim, palavra)], só na transcrição completa
 
     def line(self):
         return f"[{hms(self.start)}] [{self.lang}] {self.text}"
 
 
 ZH_PROMPT = "以下是普通话会议的记录，使用简体中文。"
+# legendas que o Whisper inventa em silêncio/ruído
+HALLUCINATION_RE = re.compile(
+    r"amara\.org|legendas? (pela|por) |^(thanks|thank you) for watching|请不吝点赞|字幕由|字幕志愿者|"
+    r"^(inscreva-se|subscribe)\b.{0,30}$", re.IGNORECASE)
 
 
 class Transcriber:
@@ -183,6 +195,8 @@ class Transcriber:
 
         self.cfg = cfg
         self.langs = [l.strip() for l in cfg["languages"] if l.strip()]
+        self.gloss = glossary.load(APP_DIR)
+        self.ctx = {}  # idioma -> (fim em s, última fala), usado como contexto
         model_name = resolve_whisper_model(cfg["whisper_model"])
         dev = cfg["device"]
         if dev == "auto":
@@ -260,15 +274,26 @@ class Transcriber:
             out.append((a, b, lang))
         return out
 
-    def transcribe_chunk(self, audio, offset):
+    def transcribe_chunk(self, audio, offset, words=False):
         if len(audio) < int(SR * 0.4):
             return []
         out = []
         for a, b, lang in self._lang_runs(audio):
-            out += self._transcribe_run(audio[a:b], offset + a / SR, lang)
+            out += self._transcribe_run(audio[a:b], offset + a / SR, lang, words)
         return out
 
-    def _transcribe_run(self, audio, offset, lang):
+    def _prompt(self, lang, offset):
+        """Contexto: fim da fala anterior no MESMO idioma (em outro idioma induz tradução)."""
+        tail = ""
+        if self.cfg.get("use_context", True) and lang in self.ctx:
+            end, text = self.ctx[lang]
+            if 0 <= offset - end <= 30:
+                tail = text[-60:] if lang == "zh" else text[-150:]
+                if lang != "zh" and len(text) > 150:
+                    tail = tail.partition(" ")[2]
+        return ((ZH_PROMPT if lang == "zh" else "") + tail).strip() or None
+
+    def _transcribe_run(self, audio, offset, lang, words=False):
         if len(audio) < int(SR * 0.4):
             return []
         segs, info = self.model.transcribe(
@@ -278,7 +303,9 @@ class Transcriber:
             vad_filter=True,
             vad_parameters={"min_silence_duration_ms": 500},
             condition_on_previous_text=False,
-            initial_prompt=ZH_PROMPT if lang == "zh" else None,
+            initial_prompt=self._prompt(lang, offset),
+            hotwords=self.gloss.hotwords(),
+            word_timestamps=words,
         )
         lang = lang or info.language
         out = []
@@ -290,7 +317,16 @@ class Transcriber:
                 continue  # provável alucinação em silêncio
             if s.compression_ratio > 2.6:
                 continue  # loop de repetição
-            out.append(Seg(offset + s.start, offset + s.end, lang, text))
+            if HALLUCINATION_RE.search(text) or self.gloss.is_leak(text):
+                log.info("Descartado (alucinação provável): %s", text)
+                continue
+            text = self.gloss.fix(text)
+            if s.avg_logprob > -0.7:  # fala duvidosa não vira contexto, para não propagar erro
+                self.ctx[lang] = (offset + s.end, text)
+            else:
+                self.ctx.pop(lang, None)
+            out.append(Seg(offset + s.start, offset + s.end, lang, text,
+                           [(offset + w.start, offset + w.end, w.word) for w in (s.words or [])]))
         return out
 
     def close(self):
@@ -386,14 +422,28 @@ class MicRecorder:
         floor = None  # piso de ruído: cai na hora, sobe devagar (~2x a cada 2 min)
         silent_run = 0.0
 
-        def emit():
+        def emit(keep=0):
+            """Fecha o trecho; keep = nº de blocos finais que ficam para o próximo."""
             nonlocal buf, buf_len, buf_peak
+            rest = buf[len(buf) - keep:] if keep else []
+            if keep:
+                buf = buf[:-keep]
             if buf:
                 audio = np.concatenate(buf)
                 if has_speech(audio):  # Silero VAD (CPU): descarta trechos sem fala
                     self.on_chunk((audio, self.emitted / SR))
                 self.emitted += len(audio)
-            buf, buf_len, buf_peak = [], 0, 0.0
+            buf, buf_len = rest, sum(map(len, rest))
+            buf_peak = max((rms_of(b) for b in rest), default=0.0)
+
+        def rms_of(b):
+            return float(np.sqrt(np.mean(b ** 2)))
+
+        def quietest():
+            """Fala contínua: corta no bloco mais silencioso dos últimos 4 s, não no meio da palavra."""
+            n = min(40, len(buf) // 2)
+            lv = [rms_of(b) for b in buf[-n:]]
+            return n - 1 - int(np.argmin(lv)) if lv else 0
 
         try:
             while not (self.stop_ev.is_set() and self.q.empty()):
@@ -405,7 +455,7 @@ class MicRecorder:
                 if not len(block):
                     continue
                 wav.writeframes((np.clip(block, -1, 1) * 32767).astype("<i2").tobytes())
-                rms = float(np.sqrt(np.mean(block ** 2)))
+                rms = rms_of(block)
                 floor = rms if floor is None else min(floor * 1.0005, max(rms, 1e-5))
                 thr = max(floor * 2.5, 0.004)
                 buf.append(block)
@@ -415,8 +465,10 @@ class MicRecorder:
                 dur = buf_len / SR
                 if buf_peak < thr and dur >= 2.0:
                     emit()  # provável silêncio: has_speech() decide
-                elif (dur >= 3.0 and silent_run >= self.silence_s) or dur >= self.max_s:
+                elif dur >= 3.0 and silent_run >= self.silence_s:
                     emit()
+                elif dur >= self.max_s:
+                    emit(quietest())
             if buf:
                 emit()
         except Exception:
@@ -487,32 +539,48 @@ LABELS = {
     "português": dict(resumo="Resumo", topicos="Tópicos", decisoes="Decisões",
                       acoes="Ações e responsáveis", resp="Responsável", tarefa="Tarefa",
                       prazo="Prazo", prox="Próximos passos", pend="Pendências", data="Data",
-                      fonte="Fonte", dur="Duração", nd="não definido", ni="não identificado"),
+                      fonte="Fonte", dur="Duração", part="Participantes", nd="não definido", ni="não identificado"),
     "English": dict(resumo="Summary", topicos="Topics", decisoes="Decisions",
                     acoes="Action items", resp="Owner", tarefa="Task", prazo="Due",
                     prox="Next steps", pend="Open issues", data="Date", fonte="Source",
-                    dur="Duration", nd="not defined", ni="not identified"),
+                    dur="Duration", part="Participants", nd="not defined", ni="not identified"),
     "中文": dict(resumo="摘要", topicos="议题", decisoes="决定", acoes="行动项与负责人",
                 resp="负责人", tarefa="任务", prazo="截止日期", prox="下一步", pend="待定事项",
-                data="日期", fonte="来源", dur="时长", nd="未定", ni="未识别"),
+                data="日期", fonte="来源", dur="时长", part="参会人员", nd="未定", ni="未识别"),
 }
 
 
-def system_prompt(lang):
+SPK_LINE_RE = re.compile(r"^\[\d+:\d+:\d+\]\s*\[[\w-]+\]\s*\[([^\]]+)\]")
+
+
+def system_prompt(lang, speakers=False, gloss=""):
     L = LABELS.get(lang, LABELS["português"])
     return (
         "Você é um secretário executivo que redige atas de reunião.\n"
         "A transcrição foi gerada por reconhecimento de fala automático e pode MISTURAR português, "
-        "inglês e chinês, com erros de reconhecimento. Cada linha tem [tempo] [idioma] fala. "
-        "Não há identificação de falantes.\n"
+        "inglês e chinês, com erros de reconhecimento. " + (
+            "Cada linha tem [tempo] [idioma] [quem fala] fala.\n" if speakers else
+            "Cada linha tem [tempo] [idioma] fala. Não há identificação de falantes.\n") +
         "Regras:\n"
         f"- Escreva TODO o conteúdo do JSON em {lang}, traduzindo falas de outros idiomas. "
         "Mantenha nomes próprios, siglas, códigos de peça e termos técnicos como aparecem.\n"
-        "- Responsável: atribua só quando a transcrição indicar claramente quem fará "
-        f"(nome citado, 'fica com o X', 'X vai…'). Se alguém assume em 1ª pessoa sem nome, use \"{L['ni']}\". "
-        f"Caso contrário use \"{L['nd']}\".\n"
+        + (
+            "- Responsável: quem vai executar a tarefa.\n"
+            "  * Se quem fala assume em 1ª pessoa ('eu faço', 'deixa comigo', 'I'll do it', '我来做'), o "
+            "responsável é o nome entre colchetes DAQUELA linha.\n"
+            "  * Se alguém pede ('você pode…?', 'can you…?') e outra pessoa aceita em seguida, o responsável "
+            "é quem aceitou.\n"
+            "  * Se um nome é citado ('fica com o X', 'X vai…'), é o X.\n"
+            f"  * Senão, use \"{L['nd']}\". Nunca escreva 'eu', 'você', 'I' ou '我' como responsável.\n"
+            "- 'Falante 1', 'Falante 2'… são pessoas ainda sem nome: copie o rótulo exatamente assim, em "
+            "qualquer idioma, sem traduzir e sem adivinhar o nome.\n"
+            if speakers else
+            "- Responsável: atribua só quando a transcrição indicar claramente quem fará "
+            f"(nome citado, 'fica com o X', 'X vai…'). Se alguém assume em 1ª pessoa sem nome, use \"{L['ni']}\". "
+            f"Caso contrário use \"{L['nd']}\".\n") +
         f"- Prazo: só se mencionado; senão \"{L['nd']}\".\n"
         "- Decisões: apenas o que foi efetivamente decidido/acordado.\n"
+        + (f"- Significado das siglas: {gloss}. Use a sigla no texto.\n" if gloss else "") +
         "- Não invente nada. Ignore conversa paralela e trechos sem sentido.\n"
         "- Seja conciso e objetivo."
     )
@@ -595,10 +663,27 @@ def _parse_ata(text):
     return normalize_ata(d)
 
 
-def llm_json(cfg, lang, user_msg):
+def canon_speakers(ata):
+    """A LLM às vezes traduz o rótulo (Speaker 2, 发言人2); volta para 'Falante 2'."""
+    fix = lambda s: re.sub(r"(?<![A-Za-z])(?:Falante|Speaker|Orador|发言人|说话人|讲话人)[\s_]*0?(\d+)", r"Falante \1", s,
+                           flags=re.IGNORECASE)
+    return map_text(ata, fix)
+
+
+def map_text(x, fn):
+    if isinstance(x, str):
+        return fn(x)
+    if isinstance(x, list):
+        return [map_text(v, fn) for v in x]
+    if isinstance(x, dict):
+        return {k: map_text(v, fn) for k, v in x.items()}
+    return x
+
+
+def llm_json(cfg, lang, user_msg, speakers=False, gloss=""):
     """Pede a ata ao Ollama. 'think': false é necessário: o Ollama marca o Qwen3-Instruct como
     modelo com raciocínio e, sem isso, a resposta estruturada pode vir vazia."""
-    msgs = [{"role": "system", "content": system_prompt(lang)}, {"role": "user", "content": user_msg}]
+    msgs = [{"role": "system", "content": system_prompt(lang, speakers, gloss)}, {"role": "user", "content": user_msg}]
     hint = ("\n\nResponda SOMENTE com um objeto JSON neste formato (preencha tudo a partir da "
             f"transcrição; listas podem ter vários itens):\n{ATA_SKELETON}")
     attempts = [  # (format, temperatura, dica de formato no prompt)
@@ -650,7 +735,7 @@ def llm_json(cfg, lang, user_msg):
             if ata_vazia(ata):
                 last = "a LLM devolveu a ata vazia"
                 continue
-            return ata
+            return canon_speakers(ata) if speakers else ata
         log.warning("Resposta inútil do LLM (%s): %s", last, (content or thinking)[:500])
     raise LLMError(f"A LLM não gerou uma ata válida ({last}). Detalhes em meeting_assistant.log.")
 
@@ -674,10 +759,13 @@ def generate_ata(lines, cfg, lang, status):
     chunks = chunk_lines(lines, cfg["chunk_tokens"])
     if not chunks:
         raise LLMError("Transcrição vazia.")
+    spk = any(SPK_LINE_RE.match(ln) for ln in lines)
+    gloss = glossary.load(APP_DIR).for_llm("\n".join(lines))
     try:
         if len(chunks) == 1:
             status("Gerando ata…")
-            return llm_json(cfg, lang, "Redija a ata desta reunião a partir da transcrição:\n\n" + "\n".join(chunks[0]))
+            return llm_json(cfg, lang, "Redija a ata desta reunião a partir da transcrição:\n\n" + "\n".join(chunks[0]),
+                            spk, gloss)
 
         parts = []
         for i, ch in enumerate(chunks, 1):
@@ -686,6 +774,7 @@ def generate_ata(lines, cfg, lang, status):
                 cfg, lang,
                 f"Trecho {i} de {len(chunks)} de uma reunião. Extraia as informações deste trecho "
                 "(título e resumo referem-se só a ele):\n\n" + "\n".join(ch),
+                spk, gloss,
             ))
 
         budget = int(cfg["num_ctx"] * 0.45)
@@ -716,6 +805,7 @@ def generate_ata(lines, cfg, lang, status):
                     "Consolide numa ata única: una tópicos repetidos, remova duplicatas, mantenha todas "
                     "as ações distintas com seus responsáveis e prazos, escreva um título geral e um "
                     "resumo geral de 3 a 6 frases.\n\n" + body,
+                    spk, gloss,
                 ))
             parts = merged
         return parts[0]
@@ -731,6 +821,8 @@ def render_md(ata, lang, meta):
     esc = lambda s: (s or "").replace("|", "\\|").replace("\n", " ")
     md = [f"# {ata['titulo'] or 'Ata de reunião'}", ""]
     md.append(f"*{L['data']}: {meta['data']} · {L['fonte']}: {meta['fonte']} · {L['dur']}: {meta['duracao']}*")
+    if meta.get("participantes"):
+        md += ["", f"**{L['part']}:** " + ", ".join(meta["participantes"])]
     md += ["", f"## {L['resumo']}", ata["resumo"] or "—", ""]
     md.append(f"## {L['topicos']}")
     for t in ata["topicos"] or []:

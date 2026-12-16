@@ -93,6 +93,36 @@ Rede corporativa bloqueando Hugging Face/Ollama? Faça os downloads em outra red
 
 Abre `http://127.0.0.1:8765` no navegador (só aceita conexões da própria máquina). Grava pelo microfone do PC, aceita áudio e `.txt` por arrastar e soltar, mostra a transcrição ao vivo com filtro por idioma, a ata estruturada (ações, decisões, tópicos), o histórico das reuniões e permite regerar a ata em outro idioma. Os arquivos continuam em `atas\`. Porta configurável em `config.json` (`"web_port"`).
 
+### Quem falou
+
+Ao fim da transcrição, o app separa as vozes e cada fala sai como `[tempo] [idioma] [pessoa] fala`. Quando alguém diz "deixa comigo", a tarefa vai para quem falou, mesmo sem nome citado.
+
+- **Vozes cadastradas** (tela inicial): grave 15 s de cada pessoa da equipe e ela passa a ser reconhecida sozinha.
+- **Quem não for reconhecido** aparece como "Falante N". Ouça o trecho, escreva o nome e clique em **Salvar nomes**: transcrição, ata e PDF são atualizados na hora. Com "Lembrar estas vozes" marcado, a pessoa é reconhecida da próxima vez.
+- **Participantes**: se souber quantas pessoas vão falar, informe; a separação fica mais confiável. O mesmo nome em dois falantes junta os dois.
+
+Roda na CPU (não usa a VRAM) e não precisa de token. Na primeira vez baixa ~33 MB do GitHub para `models\diarizacao\`. Sem internet, copie essa pasta de outra máquina.
+
+As vozes ficam em `vozes.json`, só nesta máquina, como assinatura numérica (não é áudio). Ainda assim é dado biométrico: cadastre com a concordância da pessoa. As assinaturas de cada reunião ficam em `atas\*_falantes.json`.
+
+### Siglas e termos
+
+Em **Siglas e termos** (arquivo `glossario.txt`), um por linha:
+
+```
+BYD
+MES (sistema de execução da manufatura)
+Mech-Mind = mequimaind, mec mind
+```
+
+Os termos viram dica para o Whisper, `B.Y.D.`/`B Y D`/`byd` viram `BYD`, o que vem depois do `=` é corrigido e o significado entre parênteses ajuda a LLM. Cabem uns 240 caracteres na dica (~40 siglas); deixe os mais importantes no topo. A correção vale para a lista toda.
+
+No microfone, o texto ao vivo é uma prévia. Ao parar, a gravação inteira é transcrita de novo, com trechos mais longos e sem cortes no meio da fala.
+
+### PDF
+
+Botão **PDF** na ata. Também fica salvo em `atas\*_ata.pdf`.
+
 A interface antiga (Tkinter) continua em `app.py` / `run.bat`.
 
 ---
@@ -104,7 +134,7 @@ A interface antiga (Tkinter) continua em `app.py` / `run.bat`.
 - **Ata de .txt…**: refaz a ata a partir de uma transcrição salva (ex.: em outro idioma).
 - **Ata em**: idioma da ata (português / English / 中文).
 
-Saída em `atas\` ao lado do exe: `*_transcricao.txt`, `*_ata.md`, `*_ata.json` e `*_gravacao.wav` (modo microfone).
+Saída em `atas\` ao lado do exe: `*_transcricao.txt`, `*_ata.md`, `*_ata.json`, `*_gravacao.wav` (modo microfone) e, na interface web, `*_ata.pdf` e `*_falantes.json`.
 
 ## config.json (criado na 1ª execução, ao lado do exe)
 
@@ -117,33 +147,28 @@ Saída em `atas\` ao lado do exe: `*_transcricao.txt`, `*_ata.md`, `*_ata.json` 
 | `llm_model` | Qwen3-4B Q4_K_M | qualquer modelo instalado no Ollama |
 | `num_ctx` | 8192 | baixe para 6144 se o Ollama jogar camadas para a CPU |
 | `chunk_tokens` | 2500 | tamanho de cada trecho no map-reduce da ata |
+| `final_pass` | `true` | microfone: retranscreve a gravação inteira ao parar |
+| `use_context` | `true` | passa a fala anterior ao Whisper como contexto |
+| `diarization` | `true` | identifica quem fala (interface web) |
+| `diar_similarity` | 0.38 | aparecem falantes demais: diminua; juntou pessoas diferentes: aumente |
+| `voice_threshold` | 0.5 | reconheceu a pessoa errada: aumente; não reconhece ninguém: diminua |
 
 ## Como funciona
 
 1. Áudio → Silero VAD separa trechos de fala (pausa > 1,5 s ou até 25 s).
 2. Cada trecho tem o idioma detectado (só entre pt/en/zh) e é transcrito pelo Whisper.
-3. Whisper é descarregado da GPU.
-4. LLM extrai tópicos/decisões/ações por bloco de transcrição e depois consolida numa ata única (map-reduce, para caber em 4 GB de VRAM).
+3. Em paralelo, na CPU, `diarize.py` separa as vozes (pyannote segmentation 3.0 + WeSpeaker via sherpa-onnx) e compara com as cadastradas.
+4. Whisper é descarregado da GPU.
+5. LLM extrai tópicos/decisões/ações por bloco de transcrição e depois consolida numa ata única (map-reduce, para caber em 4 GB de VRAM).
 
 ## Limitações
 
-- Sem diarização: o responsável só aparece quando o nome é dito ("o Wang fica com…").
+- Pessoas falando ao mesmo tempo, vozes muito parecidas ou microfone longe reduzem o acerto de quem falou. Um microfone de mesa no centro ajuda.
+- A identificação de quem fala só existe na interface web; `app.py`/exe usa só o glossário.
 - Troca de idioma no meio da mesma frase tende a sair num idioma só.
 - Logs de erro: `meeting_assistant.log` ao lado do exe.
 
 ## Próximos passos
 
-### Identificar quem fala (responsáveis sem nome citado)
-
-Hoje a tarefa só ganha dono quando o nome é dito. A ideia é saber quem disse cada frase, para que "eu abro o chamado" vire "Leo — abrir chamado — hoje".
-
-1. **Diarização** (ex.: pyannote): marcar cada trecho com `SPEAKER_00`, `SPEAKER_01`… e cruzar com as falas do Whisper. A transcrição passa a ter `[tempo] [idioma] [falante] fala`, e a LLM atribui o "eu" ao falante.
-2. **Nomear falantes na interface**: ao fim da reunião, mostrar um trecho de cada `SPEAKER_XX` para o usuário escolher o nome; a ata é regerada com os nomes.
-3. **Cadastro de voz**: cada participante frequente grava 15–20 s uma vez; o app compara a voz de cada falante com o cadastro e preenche o nome automaticamente. Quem não for reconhecido continua como "Falante N" e é nomeado no passo 2.
-4. **Contexto como apoio**: a LLM usa pistas da conversa ("Leo, e o critério?" seguido da resposta) só para confirmar ou sugerir nomes.
-
-Pontos de atenção:
-
-- **VRAM (4 GB)**: rodar em sequência (Whisper → diarização → LLM), descarregando cada modelo antes do próximo; para reuniões curtas a diarização roda na CPU.
-- **Sala com um microfone só**: falas sobrepostas e vozes parecidas reduzem a precisão; um microfone de mesa no centro ajuda.
-- **Reuniões no Teams/Zoom**: a transcrição da plataforma já traz o nome de quem fala e pode ser importada no lugar da diarização.
+- Usar pistas da conversa ("Leo, e o critério?" seguido da resposta) para sugerir nomes de quem ainda não tem voz cadastrada.
+- Importar transcrições do Teams/Zoom, que já trazem o nome de quem fala.

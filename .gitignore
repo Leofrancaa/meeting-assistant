@@ -9,3 +9,5 @@ config.json
 *.log
 *.wav
 *.mp3
+vozes.json
+glossario.txt

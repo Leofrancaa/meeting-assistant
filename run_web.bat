@@ -6,6 +6,6 @@ if not exist .venv (
   py -3.12 -m venv .venv 2>nul || py -3.11 -m venv .venv 2>nul || (echo [ERRO] Instale o Python 3.12 64-bit. & pause & exit /b 1)
 )
 call .venv\Scripts\activate.bat
-python -c "import fastapi, uvicorn, faster_whisper" 2>nul || pip install -r requirements.txt
+python -c "import sys, importlib.util as u; sys.exit(any(u.find_spec(m) is None for m in ('fastapi', 'uvicorn', 'faster_whisper', 'sherpa_onnx', 'reportlab')))" || pip install -r requirements.txt
 python web.py
 pause

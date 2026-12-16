@@ -9,3 +9,7 @@ nvidia-cudnn-cu12==9.*
 # interface web local (web.py)
 fastapi>=0.110
 uvicorn>=0.29
+# quem fala (diarize.py, roda na CPU em processo separado)
+sherpa-onnx==2.0.4
+# ata em PDF
+reportlab>=4.2,<6
