@@ -164,7 +164,12 @@ Saída em `atas\` ao lado do exe: `*_transcricao.txt`, `*_ata.md`, `*_ata.json`,
 2. Cada trecho tem o idioma detectado (só entre pt/en/zh) e é transcrito pelo Whisper. Depois de saber quem falou, o idioma das falas curtas é conferido de novo, para o Whisper não traduzir em vez de transcrever.
 3. Em paralelo, na CPU, `diarize.py` separa as vozes (pyannote segmentation 3.0 + WeSpeaker via sherpa-onnx) e compara com as cadastradas.
 4. Whisper é descarregado da GPU.
-5. LLM extrai tópicos/decisões/ações por bloco de transcrição e depois consolida numa ata única (map-reduce, para caber em 4 GB de VRAM).
+5. Ata em etapas (`minutes.py`), por trecho de até `chunk_tokens`:
+   - **listas**: ações, decisões, pendências e próximos passos, cada item com a linha de origem;
+   - **conferência**: falas como "eu mando…", "I'll…", "我…", "ainda não…" que não viraram item são perguntadas de novo, uma a uma;
+   - **texto**: título, resumo e tópicos a partir da transcrição e das listas; se um número dito não aparecer, é cobrado.
+
+   O código decide o que é repetido e quem é o dono ("eu faço" = quem falou). Se uma etapa falhar, usa o modo simples, de uma chamada só.
 
 ## Limitações
 

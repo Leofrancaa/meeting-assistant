@@ -780,8 +780,9 @@ _DAYS = {"português": ["segunda-feira", "terça-feira", "quarta-feira", "quinta
 _MONTHS = {"português": "janeiro fevereiro março abril maio junho julho agosto setembro outubro novembro dezembro".split(),
            "English": "January February March April May June July August September October November December".split()}
 _ZH_NUM = {c: i for i, c in enumerate("一二三四五六", 0)} | {"日": 6, "天": 6}
-_ZH_DAY = re.compile(r"(下下|下|这|本|上)?个?(?:星期|周|礼拜)([一二三四五六日天])")
+_ZH_DAY = re.compile(r"(下下|下|这|本|上)?个?(?:星期|周|礼拜)([一二三四五六日天])(之前|以前|前)?")
 _ZH_DATE = re.compile(r"(\d{1,2})月(\d{1,2})[号日]")
+_ZH_PART = re.compile(r"(\d{1,2}|[一二三四五六七八九十])月(初|上旬|中旬|中|底|末|下旬)")
 _EN_DAY = re.compile(r"\b(next |last )?(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b", re.IGNORECASE)
 _PT_DAY = re.compile(r"\b(segunda|terça|quarta|quinta|sexta)-feira\b|\b(sábado|domingo)\b|"
                      r"(?<=até )(segunda|terça|quarta|quinta|sexta)\b|(?<=na )(segunda|terça|quarta|quinta|sexta)(?= que vem)",
@@ -798,7 +799,8 @@ def gloss_dates(line, lang):
         d = days[_ZH_NUM[m[2]]]
         rel = {"下": (" da semana que vem", " of next week"), "下下": (" daqui a duas semanas", " in two weeks"),
                "上": (" da semana passada", " of last week")}.get(m[1] or "", ("", ""))
-        return f"{m[0]} ({d}{rel[lang == 'English']})"
+        by = ("até ", "by ")[lang == "English"] if m[3] else ""
+        return f"{m[0]} ({by}{d}{rel[lang == 'English']})"
 
     if lang != "中文":
         line = _ZH_DAY.sub(zh_day, line)
@@ -810,6 +812,15 @@ def gloss_dates(line, lang):
                 return m[0]
             return f"{m[0]} ({b} de {mon[a - 1]})" if lang == "português" else f"{m[0]} ({mon[a - 1]} {b})"
         line = _ZH_DATE.sub(zh_date, line)
+
+        def zh_part(m):
+            a = int(m[1]) if m[1].isdigit() else "一二三四五六七八九十".find(m[1]) + 1
+            if not 1 <= a <= 12:
+                return m[0]
+            part = {"初": ("início", "early"), "上旬": ("início", "early"), "中": ("meados", "mid"), "中旬": ("meados", "mid"),
+                    "底": ("fim", "end of"), "末": ("fim", "end of"), "下旬": ("fim", "late")}[m[2]][lang == "English"]
+            return f"{m[0]} ({part} de {mon[a - 1]})" if lang == "português" else f"{m[0]} ({part} {mon[a - 1]})"
+        line = _ZH_PART.sub(zh_part, line)
     if lang != "English":
         line = _EN_DAY.sub(lambda m: f"{m[0]} ({days[_DAYS['English'].index(m[2].capitalize())]})", line)
     if lang != "português":
@@ -968,6 +979,33 @@ def ensure_lang(cfg, ata, lang):
     return ata
 
 
+def llm_object(cfg, system, user, schema):
+    """Uma chamada com saída estruturada. Tenta de novo uma vez; LLMError se não vier um objeto."""
+    last = None
+    for temp in (0, 0.3):
+        body = {"model": cfg["llm_model"], "stream": False, "keep_alive": "3m", "format": schema, "think": False,
+                "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+                "options": {"temperature": temp, "num_ctx": cfg["num_ctx"], "num_predict": 3000}}
+        try:
+            resp = ollama_request(cfg, "/api/chat", body)
+        except LLMError as e:
+            if "think" not in str(e).lower():
+                raise
+            body.pop("think")
+            resp = ollama_request(cfg, "/api/chat", body)
+        text = (resp.get("message") or {}).get("content") or ""
+        log.info("LLM %s done=%s eval=%s prompt=%s", "/".join(schema["properties"]), resp.get("done_reason"),
+                 resp.get("eval_count"), resp.get("prompt_eval_count"))
+        try:
+            d = json.loads(text)
+            if isinstance(d, dict):
+                return d
+            last = "não é um objeto"
+        except ValueError as e:
+            last = e
+    raise LLMError(f"resposta inválida da LLM ({last})")
+
+
 def llm_json(cfg, lang, user_msg, speakers=False, gloss="", system=None):
     """Pede a ata ao Ollama. 'think': false é necessário: o Ollama marca o Qwen3-Instruct como
     modelo com raciocínio e, sem isso, a resposta estruturada pode vir vazia."""
@@ -1058,6 +1096,15 @@ def generate_ata(lines, cfg, lang, status):
     spk = any(SPK_LINE_RE.match(ln) for ln in lines)
     gloss = glossary.load(APP_DIR).for_llm("\n".join(lines))
     try:
+        if spk:
+            try:
+                from minutes import Minutes
+
+                ata = Minutes(cfg, lang, status).run(lines)
+                if not ata_vazia(ata):
+                    return done(ata)
+            except (LLMError, KeyError, TypeError, AttributeError, IndexError) as e:
+                log.error("Ata em etapas falhou, usando o modo simples: %s", traceback.format_exc() or e)
         if len(chunks) == 1:
             status("Gerando ata…")
             return done(llm_json(
