@@ -63,6 +63,13 @@ svg.i{width:18px;height:18px;flex:none;stroke:currentColor;fill:none;stroke-widt
 .hist li.active{background:var(--accent-soft)}
 .hist .h-t{font-weight:600;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .hist .h-s{font-size:12px;color:var(--muted);display:flex;gap:6px;align-items:center}
+.hist li{position:relative}
+.hist .del{position:absolute;right:6px;top:50%;transform:translateY(-50%);width:30px;height:30px;border:0;border-radius:7px;background:var(--panel-2);color:var(--muted);display:grid;place-items:center;cursor:pointer;opacity:0}
+.hist .del svg{width:15px;height:15px}
+.hist li:hover .del,.hist li.active .del,.hist .del:focus-visible{opacity:1}
+.hist li.active .del{background:transparent}
+.hist .del:hover{background:var(--rec-soft);color:var(--rec)}
+.hist li:hover .h-t,.hist li.active .h-t{padding-right:30px}
 .hist .empty{color:var(--faint);font-size:13px;padding:8px 10px;cursor:default}
 .tag{font-size:10.5px;font-weight:700;padding:1px 6px;border-radius:99px;background:var(--warn-soft);color:var(--warn)}
 .side-foot{border-top:1px solid var(--border);padding:12px 14px;display:flex;flex-direction:column;gap:8px}
@@ -286,6 +293,7 @@ dialog textarea:focus{border-color:var(--accent)}
   <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 5 5 9-10"/></symbol>
   <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 8v5M12 16.5v.5"/></symbol>
   <symbol id="i-wave" viewBox="0 0 24 24"><path d="M3 12h2M7 8v8M11 5v14M15 8v8M19 11v2"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></symbol>
   <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
 </svg>
 
@@ -410,6 +418,12 @@ dialog textarea:focus{border-color:var(--accent)}
   <p style="margin:10px 0 0"><code>MES (sistema de execução da manufatura)</code> explica a sigla para a ata.<br><code>Mech-Mind = mequimaind, mec mind</code> corrige o que o Whisper costuma escrever errado.</p>
   <div class="dlg-f"><span class="small muted" id="glossInfo"></span><span class="spacer"></span><button class="btn" data-close>Cancelar</button><button class="btn primary" id="glossSave">Salvar</button></div>
 </dialog>
+<dialog id="delDlg">
+  <h3>Apagar esta reunião?</h3>
+  <p><b id="delName" style="color:var(--text)"></b></p>
+  <p>Apaga do computador a transcrição, a ata, o PDF e a gravação. Não dá para desfazer. As vozes cadastradas continuam.</p>
+  <div class="dlg-f"><span class="spacer"></span><button class="btn" data-close autofocus>Cancelar</button><button class="btn rec" id="delOk">Apagar</button></div>
+</dialog>
 <dialog id="voicesDlg">
   <h3>Vozes cadastradas</h3>
   <p>Quem está aqui é reconhecido pela voz, mesmo sem ninguém dizer o nome. Fica só neste computador. Cadastre com a concordância da pessoa.</p>
@@ -525,11 +539,30 @@ function renderHistory() {
     const d = h.data || new Date(h.mtime * 1000).toLocaleString("pt-BR", {dateStyle:"short", timeStyle:"short"});
     return `<li data-id="${esc(h.id)}" class="${h.id === activeId ? "active" : ""}">
       <span class="h-t">${esc(h.titulo || h.id)}</span>
-      <span class="h-s">${esc(d)}${h.duracao ? " · " + esc(h.duracao) : ""}${h.has_ata ? "" : ' <span class="tag">sem ata</span>'}</span></li>`;
+      <span class="h-s">${esc(d)}${h.duracao ? " · " + esc(h.duracao) : ""}${h.has_ata ? "" : ' <span class="tag">sem ata</span>'}</span>
+      <button class="del" title="Apagar reunião" aria-label="Apagar reunião ${esc(h.titulo || h.id)}">${icon("i-trash")}</button></li>`;
   }).join("") : `<li class="empty">${hist.length ? "Nada encontrado." : "As reuniões processadas aparecem aqui."}</li>`;
 }
 $("#histSearch").addEventListener("input", renderHistory);
-$("#hist").addEventListener("click", e => { const li = e.target.closest("li[data-id]"); if (li) openHist(li.dataset.id) });
+$("#hist").addEventListener("click", e => {
+  const li = e.target.closest("li[data-id]"); if (!li) return;
+  if (!e.target.closest(".del")) return openHist(li.dataset.id);
+  $("#delDlg").dataset.id = li.dataset.id;
+  $("#delName").textContent = [".h-t", ".h-s"].map(q => li.querySelector(q).textContent.trim()).join(" · ");
+  $("#delDlg").showModal();
+});
+$("#delOk").addEventListener("click", async () => {
+  const id = $("#delDlg").dataset.id, b = $("#delOk");
+  const open = (view.mode === "hist" && view.id === id) || (view.mode === "live" && live?.id === id);
+  b.disabled = true;
+  try {
+    if (open) { player.pause(); player.removeAttribute("src"); player.load(); view = {mode:"start"} }  // solta o áudio antes de apagar
+    await post(`/api/meetings/${encodeURIComponent(id)}/delete`);
+    $("#delDlg").close(); toast("Reunião apagada.");
+    if (open) showStart();
+  } catch (e) { $("#delDlg").close(); toast(e.message, true); if (open) openHist(id) }
+  finally { b.disabled = false; loadHistory() }
+});
 
 /* ------------------------------------------------------------------ views */
 function showStart() {
@@ -576,6 +609,7 @@ function onEvent(ev) {
       break;
     case "reset":
       live = Object.assign({phase:"starting", status:"", progress:null, lines:[], speakers:[], ata:null, md:null, id:null}, ev.job);
+      if (!ev.job?.kind) { live = null; if (view.mode === "live") showStart(); loadHistory(); break }  // reunião apagada, não um job novo
       if (view.mode !== "hist") showLive();
       break;
     case "status":

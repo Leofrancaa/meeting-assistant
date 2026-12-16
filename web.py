@@ -608,6 +608,27 @@ class Runner:
         items.sort(key=lambda x: x["mtime"], reverse=True)
         return items
 
+    def delete(self, mid):
+        """Apaga os arquivos da reunião (transcrição, ata, gravação, trechos de voz). Não mexe em vozes.json."""
+        tp = self.path_for(mid, "transcricao.txt")
+        if self.busy and self.bus.state["id"] == mid:
+            raise HTTPException(409, "Esta reunião ainda está sendo processada.")
+        if not os.path.exists(tp):
+            raise HTTPException(404, "Reunião não encontrada.")
+        # nomes exatos: outra reunião pode ter um id que começa igual
+        rx = re.compile(re.escape(mid) + r"_(ata\.(pdf|md|json)|gravacao\.wav|falantes\.json|falante_\d+\.wav)(\.tmp)?")
+        with self.names_lock:
+            names = sorted((n for n in os.listdir(self.out_dir) if rx.fullmatch(n)),
+                           key=lambda n: not n.endswith(".pdf"))  # o PDF é o que costuma estar aberto
+            try:
+                for n in names:
+                    os.remove(os.path.join(self.out_dir, n))
+                os.remove(tp)  # por último: enquanto existir, a reunião continua no histórico
+            except PermissionError as e:
+                raise HTTPException(409, f"Feche o arquivo {os.path.basename(e.filename or '')} e tente de novo.")
+        if self.bus.state["id"] == mid and not self.busy:
+            self.bus.publish({"type": "reset", "job": {}})
+
     def meeting(self, mid):
         tp = self.path_for(mid, "transcricao.txt")
         if not os.path.exists(tp):
@@ -818,6 +839,12 @@ def download(mid: str, kind: str):
     if not os.path.exists(p):
         raise HTTPException(404, "Arquivo não encontrado.")
     return FileResponse(p, filename=os.path.basename(p))
+
+
+@api.post("/api/meetings/{mid}/delete")
+def meeting_delete(mid: str):
+    runner.delete(mid)
+    return {"ok": True}
 
 
 # ---- falantes e vozes
