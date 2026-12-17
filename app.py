@@ -198,6 +198,17 @@ ZH_PROMPT = "以下是普通话会议的记录，使用简体中文。"
 HALLUCINATION_RE = re.compile(
     r"amara\.org|legendas? (pela|por) |^(thanks|thank you) for watching|请不吝点赞|字幕由|字幕志愿者|"
     r"^(inscreva-se|subscribe)\b.{0,30}$", re.IGNORECASE)
+# o que ele mais inventa em respiração, clique e murmúrio. Também é dito de verdade: só vale com sinal claro de fala
+PHANTOM_RE = re.compile(
+    r"(?:(?:thank you|thanks)(?: (?:so|very) much| a lot| all)?|thank you for (?:watching|listening)|bye|you|"
+    r"(?:muito )?obrigad[oa](?: (?:por assistir|a todos))?|tchau|até (?:a próxima|mais)|e aí|"
+    r"谢谢(?:大家|你|您|观看|收看)*|再见)", re.IGNORECASE)
+TEMPS = (0.0, 0.2, 0.4)  # acima disso, quando não entende, o Whisper sorteia palavras até sair uma frase
+
+
+def phantom(text):
+    """Só agradecimento/despedida, talvez repetido ("Obrigado Obrigado", "Thank you.")."""
+    return not re.sub(r"[\W_]+", "", PHANTOM_RE.sub("", re.sub(r"[^\w\s]+", " ", text)))
 
 
 def confidence(segs):
@@ -240,6 +251,8 @@ class Transcriber:
         names = voice_names()
         self.hot = {l: self.gloss.hotwords(names, l) for l in (None, *self.langs)}
         self.level = None  # volume típico da fala, para reconhecer ruído
+        self.recent = []  # volume dos últimos trechos ao vivo
+        self.heard = {}  # idioma -> segundos de fala clara já ouvidos nesta reunião
         self.ctx = {}  # idioma -> (fim em s, última fala), usado como contexto
         model_name = resolve_whisper_model(cfg["whisper_model"])
         dev = cfg["device"]
@@ -274,9 +287,32 @@ class Transcriber:
             return {}
         return {l: p for l, p in probs if l in self.langs}
 
+    @staticmethod
+    def clear(probs, dur):
+        """Idioma sem dúvida, ou None. Fala curta de verdade passa de 90% até com 0,5 s; respiração e fala cortada viram
+        "en" com 10 a 65%."""
+        k = max(probs, key=probs.get) if probs else None
+        return k if k and (probs[k] >= 0.9 and dur >= 0.5 or probs[k] >= 0.8 and dur >= 2.5) else None
+
     def _pick_lang(self, audio):
-        allowed = self.lang_probs(audio)
-        return max(allowed, key=allowed.get) if allowed else None
+        return self._settle(self.lang_probs(audio), len(audio) / SR)
+
+    def _settle(self, probs, dur, near=()):
+        """Idioma de uma fala. Na dúvida, só vale idioma que alguém falou com clareza nesta reunião, pesado por quanto
+        ele aparece e por quem está colado (near)."""
+        if not probs:
+            return None
+        sure, tot = self.clear(probs, dur), sum(self.heard.values())
+        if sure or not tot:
+            return sure or max(probs, key=probs.get)
+        return max(self.heard, key=lambda l: max(probs.get(l, 0), 0.01) * (self.heard[l] / tot + near.count(l) / 2))
+
+    def listen(self, regs):
+        """Soma os idiomas falados com clareza."""
+        for s, e, p in regs:
+            k = self.clear(p, (e - s) / SR)
+            if k:
+                self.heard[k] = self.heard.get(k, 0) + (e - s) / SR
 
     def redo(self, audio, offset, lang):
         """Transcreve de novo uma fala num idioma definido, sem contexto. Devolve (texto, confiança)."""
@@ -293,19 +329,17 @@ class Transcriber:
         if len(pts) < 3:
             return [[s, e, None]]
         parts = [[a, b, None] for a, b in zip(pts, pts[1:])]
-        first, last = self._pick_lang(audio[pts[0]:pts[1]]), self._pick_lang(audio[pts[-2]:pts[-1]])
-        if first == last:
-            return [[s, e, first]]
+        first, last = (self.lang_probs(audio[a:b]) for a, b, _ in (parts[0], parts[-1]))
+        if first and last and max(first, key=first.get) == max(last, key=last.get):
+            return [[s, e, {l: (first[l] + last[l]) / 2 for l in first}]]
         parts[0][2], parts[-1][2] = first, last
-        return parts  # o meio é detectado em _lang_runs
+        return parts  # o meio é detectado em regions
 
-    def _lang_runs(self, audio):
-        """Divide o trecho em blocos de idioma único: detecta o idioma em cada região de fala
-        (pausas >= 250 ms) e junta regiões vizinhas do mesmo idioma. Forçar um idioma só num
-        trecho com falas em outro faz o Whisper TRADUZIR em vez de transcrever."""
-        n = len(audio)
+    def regions(self, audio):
+        """Fala separada nas pausas (>= 250 ms), cada uma com a chance de cada idioma: [[início, fim, {idioma: chance}]].
+        Curta demais para detectar (< 0,4 s: "é", "tá") fica sem chance. Lista vazia = só ruído."""
         if len(self.langs) == 1:
-            return [(0, n, self.langs[0])]
+            return [[0, len(audio), self.lang_probs(audio)]]
         from faster_whisper.vad import VadOptions, get_speech_timestamps
 
         try:
@@ -315,15 +349,27 @@ class Transcriber:
             log.warning("VAD (idiomas) falhou: %s", e)
             ts = []
         if not ts:
-            return [(0, n, self._pick_lang(audio))]
-
+            return [] if self._faint(audio) else [[0, len(audio), self.lang_probs(audio)]]
         regs = []
         for t in ts:
-            regs += self._split_langs(audio, t["start"], t["end"])
-        for r in regs:  # < 0,4 s ("é", "tá"): curto demais para detectar, herda do vizinho
+            x = audio[t["start"]:t["end"]]
+            # quase inaudível e sem parecer idioma nenhum: cadeira, teclado, respiração longa
+            if not self._is_noise(x) and not (self._faint(x) and not self.clear(self.lang_probs(x), len(x) / SR)):
+                regs += self._split_langs(audio, t["start"], t["end"])
+        for r in regs:
             if r[2] is None and r[1] - r[0] >= 0.4 * SR:
-                r[2] = self._pick_lang(audio[r[0]:r[1]])
-        last = None
+                r[2] = self.lang_probs(audio[r[0]:r[1]])
+        return regs
+
+    def _lang_runs(self, audio, regs):
+        """Divide o trecho em blocos de idioma único, juntando regiões vizinhas do mesmo idioma. Forçar um idioma só
+        num trecho com falas em outro faz o Whisper TRADUZIR em vez de transcrever."""
+        n = len(audio)
+        sure = [self.clear(p, (e - s) / SR) for s, e, p in regs]
+        near = [[sure[j] for j in (i - 1, i + 1) if 0 <= j < len(regs) and sure[j]
+                 and max(regs[i][0] - regs[j][1], regs[j][0] - regs[i][1]) < 0.8 * SR] for i in range(len(regs))]
+        regs = [[s, e, self._settle(p, (e - s) / SR, k)] for (s, e, p), k in zip(regs, near)]
+        last = None  # sem chance calculada, herda do vizinho
         for r in regs:
             last = r[2] = r[2] or last
         last = None
@@ -346,13 +392,22 @@ class Transcriber:
             out.append((a, b, lang))
         return out
 
-    def transcribe_chunk(self, audio, offset, words=False, alt=None):
-        """alt: a mesma fala captada pelo outro caminho (reunião online na mesma sala). Se o principal saiu duvidoso,
+    def transcribe_chunk(self, audio, offset, words=False, alt=None, regs=None):
+        """regs: o resultado de regions(), quando a gravação inteira já foi ouvida antes; sem ele, é ao vivo.
+        alt: a mesma fala captada pelo outro caminho (reunião online na mesma sala). Se o principal saiu duvidoso,
         tenta por ele e fica com o que o Whisper entendeu melhor."""
         if len(audio) < int(SR * 0.4):
             return []
+        if regs is None:  # ao vivo: vai conhecendo o volume e os idiomas conforme a reunião anda
+            self.recent = [*self.recent[-29:], loudness(audio)]
+            self.level = float(np.median(self.recent)) if len(self.recent) > 3 else None
+            regs = self.regions(audio)
+            self.listen(regs)
+        if not regs:
+            log.info("Ignorado (ruído) em %s", hms(offset))
+            return []
         out = []
-        for a, b, lang in self._lang_runs(audio):
+        for a, b, lang in self._lang_runs(audio, regs):
             segs = self._transcribe_run(audio[a:b], offset + a / SR, lang, words)
             if alt is not None and confidence(segs) < -0.6 and loudness(alt[a:b]) > 0.01:
                 other = self._transcribe_run(alt[a:b], offset + a / SR, self._pick_lang(alt[a:b]), words)
@@ -381,7 +436,18 @@ class Transcriber:
 
     def _is_noise(self, audio):
         """Estalo, respiração, cadeira: curto e bem mais baixo que a fala. O Whisper inventaria texto."""
-        return self.level is not None and len(audio) < 1.5 * SR and loudness(audio) < 0.2 * self.level
+        return len(audio) < 1.5 * SR and self._faint(audio, 0.2)
+
+    def _faint(self, audio, ratio=0.1):
+        """Muito mais baixo que a fala da reunião."""
+        return bool(self.level) and loudness(audio) < ratio * self.level
+
+    def _said(self, audio, s):
+        """Alguém falou isso? "Obrigado" solto e som quase inaudível precisam de mais confiança: é o que ele inventa."""
+        x = audio[int(s.start * SR):int(s.end * SR) + 1]
+        if s.avg_logprob < -1.0 and (s.no_speech_prob > 0.6 or s.end - s.start < 3) or s.avg_logprob < -0.6 and self._faint(x):
+            return False
+        return not phantom(s.text) or s.avg_logprob > -0.5 and s.no_speech_prob < 0.5 and not self._faint(x, 0.25)
 
     def _transcribe_run(self, audio, offset, lang, words=False, hot=True):
         if len(audio) < int(SR * 0.4):
@@ -401,6 +467,7 @@ class Transcriber:
             initial_prompt=self._prompt(lang, offset),
             hotwords=self.hot.get(lang, self.hot[None]) if hot else None,
             word_timestamps=words,
+            temperature=TEMPS,
         )
         lang = lang or info.language
         out = []
@@ -408,8 +475,9 @@ class Transcriber:
             text = s.text.strip()
             if not text:
                 continue
-            if s.no_speech_prob > 0.6 and s.avg_logprob < -1.0:
-                continue  # provável alucinação em silêncio
+            if not self._said(audio, s):
+                log.info("Descartado (não é fala clara, %.2f) em %s: %s", s.avg_logprob, hms(offset + s.start), text[:80])
+                continue
             if s.compression_ratio > 2.6 or self.gloss.is_leak(text) or too_fast(text, s.start, s.end, dur):
                 log.info("Descartado (repetição/lista de siglas): %s", text[:120])
                 bad = True
@@ -861,6 +929,10 @@ class LLMError(RuntimeError):
     pass
 
 
+class BadAnswer(LLMError):
+    """O modelo respondeu, mas a resposta não serve (cortada, vazia, fora do formato). Com menos texto costuma dar certo."""
+
+
 # --- idioma da ata: modelos pequenos tendem a responder no idioma da transcrição
 IN_LANG = {
     "português": "IMPORTANTE: escreva todos os textos do JSON em português.",
@@ -1179,6 +1251,10 @@ def ensure_lang(cfg, ata, lang):
               "Keep the same keys, the same number of items in every list and the same order. Do not summarize, "
               "add or remove anything. Keep people's names, acronyms, part codes and numbers unchanged.\n" + IN_LANG[lang])
     src = json.dumps(ata, ensure_ascii=False)
+    if est_tokens(src) > 1800:  # longa demais para voltar numa resposta só: frase a frase
+        from translate import Translator
+
+        return Translator(cfg, got, lang, {a["responsavel"] for a in ata["acoes"]}).ata(ata)
     for _ in range(2):
         try:
             new = llm_json(cfg, lang, src + "\n\n" + IN_LANG[lang], system=system)
@@ -1215,6 +1291,8 @@ def llm_object(cfg, system, user, schema, example=None, stop=None):
             what = "/".join(schema["properties"])
             log.info("LLM %s done=%s eval=%s prompt=%s %s", "tradução" if what.startswith("1") else what, resp.get("done_reason"),
                      resp.get("eval_count"), resp.get("prompt_eval_count"), llm_speed(resp))
+        if resp.get("done_reason") == "length":  # repetir dá no mesmo e custa 1 min: quem chamou tenta com menos texto
+            raise BadAnswer("resposta cortada (limite de tokens)")
         try:
             d = json.loads(text)
             if isinstance(d, dict):
@@ -1222,7 +1300,7 @@ def llm_object(cfg, system, user, schema, example=None, stop=None):
             last = "não é um objeto"
         except ValueError as e:
             last = e
-    raise LLMError(f"resposta inválida da LLM ({last})")
+    raise BadAnswer(f"resposta inválida da LLM ({last})")
 
 
 def llm_json(cfg, lang, user_msg, speakers=False, gloss="", system=None):
@@ -1282,7 +1360,49 @@ def llm_json(cfg, lang, user_msg, speakers=False, gloss="", system=None):
                 continue
             return canon_speakers(ata) if speakers else ata
         log.warning("Resposta inútil do LLM (%s): %s", last, (content or thinking)[:500])
-    raise LLMError(f"A LLM não gerou uma ata válida ({last}). Detalhes em meeting_assistant.log.")
+    raise BadAnswer(f"A LLM não gerou uma ata válida ({last}). Detalhes em meeting_assistant.log.")
+
+
+def by_parts(lines, fn):
+    """fn(lines) -> [resultado]. Se a resposta não servir, divide o trecho ao meio e tenta de novo, até sobrar um pedaço curto."""
+    try:
+        return fn(lines)
+    except BadAnswer as e:
+        if len(lines) < 2 or est_tokens(str(lines)) < 400:
+            log.error("Trecho fora da ata, a LLM não respondeu: %s | %s", e, str(lines)[:300])
+            return []
+        log.warning("Trecho de %d falas sem resposta (%s): dividindo", len(lines), e)
+        k = len(lines) // 2
+        return by_parts(lines[:k], fn) + by_parts(lines[k:], fn)
+
+
+def merge_atas(cfg, lang, parts):
+    """Junta as atas dos trechos sem a LLM: reescrever tudo numa resposta só estoura o limite em reunião longa."""
+    from minutes import SUM_SCHEMA, same, same_title, sentences, summary_prompt
+
+    out = {"titulo": "", "resumo": "", "topicos": [], "decisoes": [], "acoes": [], "proximos_passos": [], "pendencias": []}
+    for p in parts:
+        for t in p["topicos"]:
+            old = next((o for o in out["topicos"] if same_title(o["titulo"], t["titulo"])), None)
+            if old:
+                new = [s for s in sentences(t["resumo"]) if not any(same(s, o, 0.8) for o in sentences(old["resumo"]))]
+                old["resumo"] = " ".join([old["resumo"], *new]).strip()
+            else:
+                out["topicos"].append(dict(t))
+        for k in ("decisoes", "proximos_passos", "pendencias"):
+            out[k] += [x for x in p[k] if not any(same(x, o, 0.8) for o in out[k])]
+        for a in p["acoes"]:
+            if not any(a["responsavel"] == o["responsavel"] and same(a["tarefa"], o["tarefa"], 0.8) for o in out["acoes"]):
+                out["acoes"].append(a)
+    src = "\n".join(f"- {p['titulo']}: {p['resumo']}" for p in parts)
+    try:
+        d = llm_object(cfg, summary_prompt(lang) + "\n" + IN_LANG.get(lang, IN_LANG["português"]), src[:9000], SUM_SCHEMA)
+        out["titulo"], out["resumo"] = str(d.get("titulo") or "").strip(), str(d.get("resumo") or "").strip()
+    except BadAnswer as e:
+        log.warning("Resumo geral falhou: %s", e)
+    out["titulo"] = out["titulo"] or parts[0]["titulo"]
+    out["resumo"] = out["resumo"] or " ".join(s for p in parts for s in sentences(p["resumo"])[:1])
+    return out
 
 
 def chunk_lines(lines, budget):
@@ -1300,7 +1420,7 @@ def chunk_lines(lines, budget):
 
 
 def generate_ata(lines, cfg, lang, status):
-    """Map-reduce: extrai por trecho e consolida, respeitando o contexto do modelo."""
+    """Extrai por trecho e junta, respeitando o contexto do modelo."""
     lines = [gloss_dates(ln, lang) for ln in lines]
     end = "\n\n" + IN_LANG.get(lang, IN_LANG["português"])
 
@@ -1326,52 +1446,30 @@ def generate_ata(lines, cfg, lang, status):
                 log.error("Ata em etapas falhou, usando o modo simples: %s", traceback.format_exc() or e)
         if len(chunks) == 1:
             status("Gerando ata…")
-            return done(llm_json(
-                cfg, lang, "Redija a ata desta reunião a partir da transcrição:\n\n" + "\n".join(chunks[0]) + end,
-                spk, gloss))
+            try:
+                return done(llm_json(
+                    cfg, lang, "Redija a ata desta reunião a partir da transcrição:\n\n" + "\n".join(chunks[0]) + end,
+                    spk, gloss))
+            except BadAnswer as e:
+                if len(lines) < 2:
+                    raise
+                log.warning("Ata numa resposta só falhou, indo por partes: %s", e)
 
         parts = []
         for i, ch in enumerate(chunks, 1):
             status(f"Ata: analisando trecho {i}/{len(chunks)}…")
-            parts.append(llm_json(
+            parts += by_parts(ch, lambda ls: [ensure_lang(cfg, llm_json(
                 cfg, lang,
                 f"Trecho {i} de {len(chunks)} de uma reunião. Extraia as informações deste trecho "
-                "(título e resumo referem-se só a ele):\n\n" + "\n".join(ch) + end,
+                "(título e resumo referem-se só a ele):\n\n" + "\n".join(ls) + end,
                 spk, gloss,
-            ))
-
-        budget = int(cfg["num_ctx"] * 0.45)
-        rnd = 0
-        while len(parts) > 1:
-            rnd += 1
-            groups, cur, cur_t = [], [], 0.0
-            for p in parts:
-                t = est_tokens(json.dumps(p, ensure_ascii=False))
-                if len(cur) >= 2 and cur_t + t > budget:
-                    groups.append(cur)
-                    cur, cur_t = [], 0.0
-                cur.append(p)
-                cur_t += t
-            if cur:
-                groups.append(cur)
-            merged = []
-            for j, g in enumerate(groups, 1):
-                if len(g) == 1:
-                    merged.append(g[0])
-                    continue
-                status(f"Ata: consolidando (rodada {rnd}, grupo {j}/{len(groups)})…")
-                body = "\n\n".join(
-                    f"### Parte {k}\n{json.dumps(p, ensure_ascii=False)}" for k, p in enumerate(g, 1))
-                merged.append(llm_json(
-                    cfg, lang,
-                    "Abaixo estão extrações parciais (JSON) de trechos CONSECUTIVOS da mesma reunião. "
-                    "Consolide numa ata única: una tópicos repetidos, remova duplicatas, mantenha todas "
-                    "as ações distintas com seus responsáveis e prazos, escreva um título geral e um "
-                    "resumo geral de 3 a 6 frases.\n\n" + body + end,
-                    spk, gloss,
-                ))
-            parts = merged
-        return done(parts[0])
+            ), lang)])
+        if not parts:
+            raise LLMError("A LLM não gerou uma ata válida. Detalhes em meeting_assistant.log.")
+        if len(parts) == 1:
+            return done(parts[0])
+        status("Ata: juntando os trechos e escrevendo o resumo…")
+        return done(merge_atas(cfg, lang, parts))
     finally:
         unload_llm(cfg)  # libera a VRAM
 

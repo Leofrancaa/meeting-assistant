@@ -457,10 +457,10 @@ dialog textarea:focus{border-color:var(--accent)}
             <p>Arraste o arquivo aqui ou clique para escolher.<br><small>mp3 · wav · m4a · mp4 · ogg · flac · webm</small></p>
           </label>
           <label class="card clickable" id="txtCard">
-            <input type="file" id="txtIn" accept=".txt,text/plain" hidden>
+            <input type="file" id="txtIn" accept=".txt,.vtt,.srt,text/plain" hidden>
             <div class="card-ic"><svg class="i"><use href="#i-doc"/></svg></div>
             <h3>Transcrição existente</h3>
-            <p>Gera a ata a partir de um <code>.txt</code> salvo antes.</p>
+            <p>Gera a ata a partir de um <code>.txt</code> salvo antes ou exportado do Teams, Zoom ou tl;dv (<code>.vtt</code> e <code>.srt</code> também).</p>
           </label>
         </div>
         <div class="chips-row">
@@ -1575,7 +1575,7 @@ const drop = $("#drop");
 document.addEventListener("drop", e => {
   if ($("#startView").classList.contains("hidden")) return;
   const f = e.dataTransfer?.files?.[0]; if (!f) return;
-  sendFile(f, /\.txt$/i.test(f.name) ? "txt" : "audio");
+  sendFile(f, /\.(txt|vtt|srt)$/i.test(f.name) ? "txt" : "audio");
 });
 
 /* ------------------------------------------------------------------ conexão */

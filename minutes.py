@@ -183,6 +183,13 @@ def title_prompt(lang):
 """
 
 
+def summary_prompt(lang):
+    return f"""Você recebe os resumos dos trechos de uma mesma reunião, em ordem, e escreve em {NAME.get(lang, lang)}:
+- titulo: até 12 palavras, com os 2 ou 3 assuntos principais. Sem "reunião" nem "resumo".
+- resumo: de 4 a 7 frases sobre a reunião inteira, do começo ao fim, com os nomes e os números importantes. Só o que está nos resumos.
+"""
+
+
 def _obj(props):
     return {"type": "object", "properties": props, "required": list(props)}
 
@@ -197,6 +204,7 @@ CHECK_SCHEMA = _obj({"linhas": {"type": "array", "items": _obj({"n": {"type": "i
 TOPICS_SCHEMA = _obj({"topicos": {"type": "array", "items": _obj({
     "titulo": _STR, "frases": {"type": "array", "items": _obj({"linhas": _INTS, "texto": _STR})}})}})
 TITLE_SCHEMA = _obj({"titulo": _STR})
+SUM_SCHEMA = _obj({"titulo": _STR, "resumo": _STR})
 JUDGE_SCHEMA = _obj({"resposta": {"type": "string", "enum": ["dito", "parte", "inventado"]}})
 TASK_SCHEMA = _obj({"resposta": {"type": "string", "enum": ["depois", "pronto", "conversa"]}})
 TEXT_SCHEMA = _obj({"texto": _STR})
@@ -234,6 +242,11 @@ def same(a, b, cut=0.6):
     a, b = sorted((stems(a), stems(b)), key=len)
     hit = sum(any(x == y or (min(len(x), len(y)) >= 4 and (x.startswith(y) or y.startswith(x))) for y in b) for x in a)
     return bool(a) and hit >= cut * len(a)
+
+
+def same_title(a, b):
+    """O mesmo tópico, retomado em outro trecho da reunião? "Testes" sozinho não basta para juntar com "Testes de freio"."""
+    return plain(a) == plain(b) or min(len(stems(a)), len(stems(b))) >= 2 and same(a, b, 0.75)
 
 
 def cap(t):
@@ -516,7 +529,10 @@ class Minutes:
         """Frase que misturou idiomas é reescrita num só."""
         if not text or not mixed(text, self.lang, self.names):
             return text
-        new = cap(self.ask(one_lang_prompt(self.lang), text, TEXT_SCHEMA, lang=False).get("texto"))
+        try:
+            new = cap(self.ask(one_lang_prompt(self.lang), text, TEXT_SCHEMA, lang=False).get("texto"))
+        except core.BadAnswer:
+            return text
         ok = new and not mixed(new, self.lang, self.names) and nums(new) == nums(text)
         log.info("Ata: idioma misturado %s: %s%s", "corrigido" if ok else "não corrigido", text, f" -> {new}" if ok else "")
         return new if ok else text
@@ -765,7 +781,10 @@ class Minutes:
         text = ("" if self.lang == "中文" else " ").join(s for _, _, s in sorted(picked))
         heads = [t["titulo"] for t in topics if not GOAL_RE.search(t["titulo"])] or [t["titulo"] for t in topics]
         src = "ASSUNTOS\n" + "\n".join(f"- {t}" for t in heads[:25]) + "\n\nRESUMO\n" + text
-        title = cap(self.ask(title_prompt(self.lang), src, TITLE_SCHEMA).get("titulo")).rstrip(".") if topics else ""
+        try:
+            title = cap(self.ask(title_prompt(self.lang), src, TITLE_SCHEMA).get("titulo")).rstrip(".") if topics else ""
+        except core.BadAnswer:
+            title = ""
         if not title or (RESOLVED_RE.search(title) and not RESOLVED_RE.search(text)):
             title = topics[0]["titulo"] if topics else ""
         return title, text
@@ -792,16 +811,26 @@ class Minutes:
         acts, items, topics = [], {"decisoes": [], "pendencias": [], "proximos_passos": []}, []
         for i, (first, part) in enumerate(chunks, 1):
             self.tag = lambda msg, i=i: tag(i, msg)
-            self.status(tag(i, "anotando ações, decisões e pendências"))
-            num, a, it = self.lists(part, first)
-            self.status(tag(i, "escrevendo os tópicos"))
-            topics += self.topics(part, first, num, a, it, gl.for_llm(num))
-            for x in a:
-                self.add(acts, x, quiet=True)
-            for k, v in it.items():
-                for x in v:
-                    if not any(same(x[0], y[0]) for y in items[k]):
-                        items[k].append(x)
+
+            def read(ls, i=i):
+                part, first = [r for _, r in ls], ls[0][0]
+                self.status(tag(i, "anotando ações, decisões e pendências"))
+                num, a, it = self.lists(part, first)
+                self.status(tag(i, "escrevendo os tópicos"))
+                return [(self.topics(part, first, num, a, it, gl.for_llm(num)), a, it)]
+            for tp, a, it in core.by_parts(list(enumerate(part, first)), read):
+                for t in tp:
+                    old = next((o for o in topics if same_title(o["titulo"], t["titulo"])), None)
+                    if old:  # o assunto voltou mais tarde: continua no mesmo tópico
+                        old["frases"] += [x for x in t["frases"] if not any(same(x[0], o[0], 0.85) for o in old["frases"])]
+                    else:
+                        topics.append(t)
+                for x in a:
+                    self.add(acts, x, quiet=True)
+                for k, v in it.items():
+                    for x in v:
+                        if not any(same(x[0], y[0]) for y in items[k]):
+                            items[k].append(x)
         for a in acts:
             a["tarefa"] = self.one_lang(a["tarefa"])
         items = {k: [(self.one_lang(t), ls) for t, ls in v] for k, v in items.items()}

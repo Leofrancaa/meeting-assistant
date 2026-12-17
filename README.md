@@ -149,6 +149,16 @@ Roda na CPU (não usa a VRAM) e não precisa de token. Na primeira vez baixa ~33
 
 As vozes ficam em `vozes.json`, só nesta máquina, como assinatura numérica (não é áudio). Ainda assim é dado biométrico: cadastre com a concordância da pessoa. As assinaturas de cada reunião ficam em `atas\*_falantes.json`.
 
+### Idiomas e frases inventadas
+
+Antes de transcrever, o app ouve a gravação inteira para saber quais idiomas foram falados de verdade; um idioma que ninguém falou não entra mais no texto por causa de uma respiração ou de um clique. Pedaço que o Whisper não entendeu é descartado em vez de virar frase, e "Obrigado" ou "Thank you" solto só fica se houver fala clara ali. O que foi descartado aparece no `meeting_assistant.log`.
+
+Se as suas reuniões são sempre num idioma só, deixe só ele em `"languages"` no `config.json` (ex.: `["pt"]`).
+
+### Transcrição de outro programa
+
+Arraste o `.txt`, `.vtt` ou `.srt` exportado do Teams, Zoom, Meet, tl;dv etc. O app reconhece quem falou e o horário (`0:19 - Nome` com a fala embaixo, `Nome  0:19`, `[0:19] Nome: fala`, `Nome: fala`) e faz a ata como se a reunião tivesse sido gravada aqui.
+
 ### Siglas e termos
 
 Em **Siglas e termos** (arquivo `glossario.txt`), um por linha:

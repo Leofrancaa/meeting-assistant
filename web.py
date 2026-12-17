@@ -28,6 +28,7 @@ import diarize
 import glossary
 import sysaudio
 import tracks
+import transcripts
 import translate
 from app import SR, LABELS, hms, log, safe_name, stamp
 
@@ -226,17 +227,33 @@ class Runner:
         chunks = core.split_speech(audio, self.cfg["file_max_chunk_s"])
         tr.ctx.clear()
         tr.set_level(audio, chunks)
+        regs = self._survey(tr, audio, chunks)
         segs = []
         for i, (s, e) in enumerate(chunks, 1):
             if self.cancel.is_set():
                 raise Cancelled()
             self.bus.status(f"{label} ({tr.device}) trecho {i}/{len(chunks)} · {hms(e / SR)} de {hms(dur)}",
                             progress=(i - 1) / len(chunks))
-            for seg in tr.transcribe_chunk(audio[s:e], s / SR, words=True, alt=None if alt is None else alt[s:e]):
+            for seg in tr.transcribe_chunk(audio[s:e], s / SR, words=True, alt=None if alt is None else alt[s:e],
+                                           regs=regs[i - 1]):
                 segs.append(seg)
                 if on_seg:
                     on_seg(seg)
         return segs
+
+    def _survey(self, tr, audio, chunks):
+        """Ouve a gravação inteira antes de transcrever, para saber quais idiomas foram falados de verdade. Sem isso,
+        uma respiração no meio de uma reunião em português vira "Thank you"."""
+        tr.heard.clear()
+        regs = []
+        for i, (s, e) in enumerate(chunks):
+            if self.cancel.is_set():
+                raise Cancelled()
+            self.bus.status(f"Conferindo os idiomas falados {i + 1}/{len(chunks)}…", progress=i / len(chunks))
+            regs.append(tr.regions(audio[s:e]))
+            tr.listen(regs[-1])
+        log.info("Idiomas falados: %s", ", ".join(f"{k} {v:.0f}s" for k, v in tr.heard.items()) or "nenhum claro")
+        return regs
 
     def _start_diar(self, wav, num, who=None):
         """Roda na CPU enquanto o Whisper usa a GPU. Falha aqui nunca derruba a ata."""
@@ -327,6 +344,8 @@ class Runner:
             tot = sum(u.values()) + len(tr.langs)
             score = {k: max(p, 1e-3) * (u.get(k, 0) + 1) / tot for k, p in probs.items()}
             stray = spoken and x["lang"] not in spoken  # "Daim, prezdobri", "Thank you" numa reunião toda em português
+            if stray and tr.clear(probs, b - a) == x["lang"]:
+                continue  # uma frase curta, mas dita mesmo no outro idioma
             if stray:
                 score = {k: v for k, v in score.items() if k in spoken}
             best = max(score, key=score.get)
@@ -336,7 +355,7 @@ class Runner:
             here = tr.redo(clip, a, x["lang"])[1]
             log.info("Idioma em dúvida %s: [%s] %s (%.2f) | [%s] %s (%.2f)", hms(x["start"]), x["lang"], x["text"], here, best, text, sure)
             # a detecção erra em pedaço curto ou áudio ruim: só troca se o Whisper entender melhor no outro idioma
-            if text and (sure > here + 0.05 or (stray and sure > -1.0)):
+            if text and not (stray and core.phantom(text)) and (sure > here + 0.05 or (stray and sure > -1.0)):
                 x["lang"], x["text"] = best, text
             elif stray and (here < -0.6 or len(x["text"].split()) <= 2):
                 x["text"] = ""  # ninguém falou esse idioma e no da reunião também não deu para entender: é ruído
@@ -823,8 +842,13 @@ class Runner:
 
     # ---- transcrição existente (.txt enviado ou do histórico)
     def job_txt(self, mid, lang, fonte):
-        with open(self.path_for(mid, "transcricao.txt"), encoding="utf-8") as f:
-            lines = [ln.rstrip("\n") for ln in f if ln.strip()]
+        path = self.path_for(mid, "transcricao.txt")
+        text = transcripts.read_text(path)
+        lines = transcripts.convert(text)  # veio do Teams, Zoom, tl;dv…: passa para o formato do app
+        if lines:
+            log.info("Transcrição de outro programa: %d falas, %d pessoas", len(lines), len({ln.split("] [", 2)[2].split("]")[0] for ln in lines}))
+            self._write(path, "".join(ln + "\n" for ln in lines))
+        lines = lines or [ln.strip() for ln in text.splitlines() if ln.strip()]
         self.bus.phase("loaded", id=mid)
         data = self._load_speakers(mid)
         self.bus.publish({"type": "lines", "lines": lines, "speakers": self._public(data) if data else []})
