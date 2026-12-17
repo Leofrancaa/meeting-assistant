@@ -14,8 +14,10 @@ import queue
 import re
 import threading
 import traceback
+import wave
 import webbrowser
 
+import numpy as np
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
@@ -24,6 +26,7 @@ import app as core
 import diarize
 import glossary
 import sysaudio
+import tracks
 from app import SR, LABELS, hms, log, safe_name, stamp
 
 WEB_DIR = os.path.join(core.APP_DIR, "web")
@@ -190,7 +193,7 @@ class Runner:
         return line
 
     # ---- transcrição completa + falantes (arquivo e revisão da gravação)
-    def _transcribe_all(self, tr, audio, label, on_seg=None):
+    def _transcribe_all(self, tr, audio, label, on_seg=None, alt=None):
         dur = len(audio) / SR
         chunks = core.split_speech(audio, self.cfg["file_max_chunk_s"])
         tr.ctx.clear()
@@ -201,19 +204,19 @@ class Runner:
                 raise Cancelled()
             self.bus.status(f"{label} ({tr.device}) trecho {i}/{len(chunks)} · {hms(e / SR)} de {hms(dur)}",
                             progress=(i - 1) / len(chunks))
-            for seg in tr.transcribe_chunk(audio[s:e], s / SR, words=True):
+            for seg in tr.transcribe_chunk(audio[s:e], s / SR, words=True, alt=None if alt is None else alt[s:e]):
                 segs.append(seg)
                 if on_seg:
                     on_seg(seg)
         return segs
 
-    def _start_diar(self, wav, num):
+    def _start_diar(self, wav, num, who=None):
         """Roda na CPU enquanto o Whisper usa a GPU. Falha aqui nunca derruba a ata."""
         if not self.cfg.get("diarization", True) or num == 1:
             return None
         try:
             diarize.ensure_models(self.model_dir, self.bus.status)
-            return diarize.Job(wav, self.model_dir, num, self.cfg["diar_similarity"])
+            return diarize.Job(wav, self.model_dir, num, self.cfg["diar_similarity"], tracks=who)
         except Exception as e:
             self._diar_failed(e)
             return None
@@ -254,6 +257,7 @@ class Runner:
         """Falas curtas saem com o idioma do vizinho, e aí o Whisper TRADUZ ("可以" vira "Sim").
         Agora que se sabe quem falou, confere o idioma usando também o costume de cada pessoa."""
         segs = data["segs"]
+        cut = {id(x) for x in segs if x.pop("cut", False) and x["end"] - x["start"] < 3}
         if len({x["lang"] for x in segs}) < 2:
             return
         use = {}
@@ -266,8 +270,10 @@ class Runner:
         def suspect(x):
             u = use.get(x["spk"])
             if not u:
-                return True
+                return id(x) not in cut  # pedaço solto de uma fala maior: o idioma foi visto com mais contexto
             main = max(u, key=u.get)
+            if id(x) in cut and x["lang"] == main:
+                return False
             mixed = sum(v for k, v in u.items() if k != main)
             return x["lang"] != main or (mixed >= 2.5 and x["end"] - x["start"] < 6)
 
@@ -290,8 +296,9 @@ class Runner:
             best = max(score, key=score.get)
             if best == x["lang"]:
                 continue
-            text = tr.redo(clip, a, best)
-            if text:
+            text, sure = tr.redo(clip, a, best)
+            # a detecção erra em pedaço curto ou áudio ruim: só troca se o Whisper entender melhor no outro idioma
+            if text and sure > tr.redo(clip, a, x["lang"])[1] + 0.05:
                 log.info("Idioma corrigido %s: [%s] %s -> [%s] %s", hms(x["start"]), x["lang"], x["text"], best, text)
                 x["lang"], x["text"] = best, text
 
@@ -562,6 +569,22 @@ class Runner:
     def warn(self, msg):
         self.bus.publish({"type": "warn", "msg": msg})
 
+    def _merge_tracks(self, mid, wav):
+        """Reunião online: refaz a gravação a partir das duas faixas, sem voz repetida. (áudio, faixa por quadro, outra faixa) ou None."""
+        self.bus.status("Juntando microfone e som do PC…")
+        try:
+            with wave.open(self._internal(mid, "faixas.wav"), "rb") as w:
+                x = np.frombuffer(w.readframes(w.getnframes()), "<i2").reshape(-1, 2)
+            if len(x) < SR:
+                return None
+            out, who, alt = tracks.clean(*(x[:, i].astype(np.float32) / 32768 for i in (0, 1)))
+            diarize.write_wav(wav + ".tmp", out)
+            os.replace(wav + ".tmp", wav)
+            return out, who, alt
+        except Exception:  # fica a mistura feita ao vivo
+            log.error("Faixas: %s", traceback.format_exc())
+            return None
+
     def job_mic(self, device, lang, num=0, system=None):
         """system: alto-falante a gravar junto (reunião online), "auto" para todos, None para só o microfone."""
         mid = f"reuniao_{stamp()}"
@@ -573,7 +596,8 @@ class Runner:
         wav = self.path_for(mid, "gravacao.wav")
         try:
             loop = sysaudio.Loopback(system, self.warn) if system else None
-            self.rec = core.MicRecorder(device, chunk_q.put, self.cfg, wav, loop, self._levels(bool(system)))
+            duo = self._internal(mid, "faixas.wav") if loop and device is not None else None
+            self.rec = core.MicRecorder(device, chunk_q.put, self.cfg, wav, loop, self._levels(bool(system)), duo)
             self.rec.start()
             self.when[mid] = datetime.datetime.now()
             self.bus.phase("recording", device=tr.device, online=bool(system),
@@ -599,13 +623,13 @@ class Runner:
                         segs.append(seg)
                         self._emit(seg, f)
             dur = self.rec.emitted / SR
-            full = diarize.read_wav(wav)
             if final:
                 self.bus.phase("refining")
-            diar = self._start_diar(wav, num)
+            full, who, alt = (self._merge_tracks(mid, wav) if duo else None) or (diarize.read_wav(wav), None, None)
+            diar = self._start_diar(wav, num, who)
             if final:
                 try:
-                    segs, pending = self._transcribe_all(tr, full, "Revisando a transcrição") or segs, []
+                    segs, pending = self._transcribe_all(tr, full, "Revisando a transcrição", alt=alt) or segs, []
                 except Cancelled:
                     self.cancel.clear()  # "Pular": fica com a transcrição ao vivo
                 except Exception as e:
@@ -775,7 +799,7 @@ class Runner:
         if not os.path.exists(tp):
             raise HTTPException(404, "Reunião não encontrada.")
         # nomes exatos: outra reunião pode ter um id que começa igual
-        rx = re.compile(re.escape(mid) + r"_(ata\.(pdf|md|json)|gravacao\.wav|falantes\.json|falante_\d+\.wav)(\.tmp)?")
+        rx = re.compile(re.escape(mid) + r"_(ata\.(pdf|md|json)|(gravacao|faixas)\.wav|falantes\.json|falante_\d+\.wav)(\.tmp)?")
         with self.names_lock:
             names = sorted((n for n in os.listdir(self.out_dir) if rx.fullmatch(n)),
                            key=lambda n: not n.endswith(".pdf"))  # o PDF é o que costuma estar aberto

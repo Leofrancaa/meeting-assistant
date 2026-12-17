@@ -25,7 +25,7 @@ Sem winget: instale pelo site https://ollama.com/download e rode os mesmos `olla
 
 ### 2. Código + build do .exe
 
-Precisa de Python 3.11 ou 3.12 (64-bit) e Git.
+Precisa de Python entre 3.11 e 3.14 (64-bit) e Git. O 3.15 ainda não serve: o `onnxruntime` não tem versão para ele. Pode ter os dois instalados; o `run_web.bat` escolhe o certo sozinho.
 
 ```powershell
 winget install --id Python.Python.3.12 -e
@@ -100,10 +100,13 @@ Em **Gravar ao vivo**, escolha **Online**: o app grava o seu microfone e o som q
 - **Som do computador** em *Automático* grava todos os alto-falantes e fones ativos. Se trocar de fone no meio da reunião, ele acompanha.
 - As barras **Microfone** e **Som do PC** mostram se os dois estão chegando. Se o PC ficar mudo por 45 s, aparece um aviso.
 - **Use fone.** Sem fone, o microfone pega de novo a voz dos outros; o app reconhece esse eco e abafa, mas quem falar por cima perde qualidade.
+- **Todo mundo na mesma sala? Use "Na sala"**, gravando em um PC só. Em **Online**, com colegas perto, o seu microfone ouve a pessoa ao vivo e a chamada repete a mesma fala ~1 s depois. Ao parar, o app mede esse atraso e fica com uma voz só, mas o texto ao vivo ainda sai repetido e a gravação "Na sala" continua melhor.
 - O mudo da chamada não vale para o app: com ele ligado, o seu microfone continua sendo gravado aqui. Para gravar só os outros, escolha **Sem microfone**.
 - Avise os participantes que a reunião está sendo gravada.
 
-Só Windows. Quem falou é separado pela voz, como na reunião presencial.
+Só Windows. Quem falou é separado pela voz, e quem está no seu microfone nunca é confundido com quem está na chamada.
+
+O microfone e o som do PC ficam guardados separados em `atas\*_faixas.wav` (cerca de 230 MB por hora), para dar para refazer a limpeza. Apagar a reunião no histórico apaga esse arquivo também.
 
 ### Corrigir a transcrição e a ata
 
@@ -158,7 +161,7 @@ A interface antiga (Tkinter) continua em `app.py` / `run.bat`.
 - **Ata de .txt…**: refaz a ata a partir de uma transcrição salva (ex.: em outro idioma).
 - **Ata em**: idioma da ata (português / English / 中文).
 
-Saída em `atas\` ao lado do exe: `*_transcricao.txt`, `*_ata.md`, `*_ata.json`, `*_gravacao.wav` (modo microfone) e, na interface web, `*_ata.pdf` e `*_falantes.json`.
+Saída em `atas\` ao lado do exe: `*_transcricao.txt`, `*_ata.md`, `*_ata.json`, `*_gravacao.wav` (modo microfone), `*_faixas.wav` (reunião online) e, na interface web, `*_ata.pdf` e `*_falantes.json`.
 
 ## config.json (criado na 1ª execução, ao lado do exe)
 
@@ -195,7 +198,7 @@ Saída em `atas\` ao lado do exe: `*_transcricao.txt`, `*_ata.md`, `*_ata.json`,
    Números, dias da semana, períodos, siglas, dono da tarefa e repetição são decididos por código, não pela LLM. O que foi tirado ou reescrito fica no `meeting_assistant.log`. Se uma etapa falhar, usa o modo simples, de uma chamada só.
 6. `dates.py` põe a data nos prazos falados, também por regra.
 
-Na reunião online, `sysaudio.py` lê o som do PC (WASAPI loopback), nivela com o microfone e abafa o eco antes de tudo isso.
+Na reunião online, `sysaudio.py` lê o som do PC (WASAPI loopback) e mistura com o microfone só para o texto ao vivo. Ao parar, `tracks.py` volta às duas faixas separadas: mede o atraso entre elas, alinha e, a cada instante, deixa só aquela em que a voz está mais direta. Fala que o Whisper entendeu mal é tentada de novo pela outra faixa. Os falantes do microfone e os da chamada são agrupados em separado.
 
 ## Limitações
 

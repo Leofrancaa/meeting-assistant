@@ -1,14 +1,7 @@
 @echo off
-REM Roda direto pelo Python, sem gerar .exe (bom para testar rapido)
+REM Versao antiga, em janela. A interface atual e a run_web.bat.
 setlocal
 cd /d "%~dp0"
-if not exist .venv (
-  py -3.12 -m venv .venv 2>nul || py -3.11 -m venv .venv 2>nul || py -3 -m venv .venv
-  call .venv\Scripts\activate.bat
-  python -m pip install --upgrade pip
-  pip install -r requirements.txt
-) else (
-  call .venv\Scripts\activate.bat
-)
-python app.py
+call _env.bat || (pause & exit /b 1)
+.venv\Scripts\python.exe app.py
 pause

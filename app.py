@@ -185,6 +185,7 @@ class Seg:
     lang: str
     text: str
     words: list = field(default_factory=list)  # [(início, fim, palavra)], só na transcrição completa
+    lp: float = 0.0  # confiança do Whisper (log da probabilidade média)
 
     def line(self):
         return f"[{hms(self.start)}] [{self.lang}] {self.text}"
@@ -195,6 +196,12 @@ ZH_PROMPT = "以下是普通话会议的记录，使用简体中文。"
 HALLUCINATION_RE = re.compile(
     r"amara\.org|legendas? (pela|por) |^(thanks|thank you) for watching|请不吝点赞|字幕由|字幕志愿者|"
     r"^(inscreva-se|subscribe)\b.{0,30}$", re.IGNORECASE)
+
+
+def confidence(segs):
+    """Confiança média das falas, pesada pela duração. Sem fala nenhuma = péssima."""
+    tot = sum(max(g.end - g.start, 0.1) for g in segs)
+    return sum(g.lp * max(g.end - g.start, 0.1) for g in segs) / tot if segs else -9.0
 
 
 def loudness(x):
@@ -269,9 +276,10 @@ class Transcriber:
         return max(allowed, key=allowed.get) if allowed else None
 
     def redo(self, audio, offset, lang):
-        """Transcreve de novo uma fala num idioma definido, sem contexto. Devolve o texto."""
+        """Transcreve de novo uma fala num idioma definido, sem contexto. Devolve (texto, confiança)."""
         self.ctx.clear()
-        return (" " if lang != "zh" else "").join(g.text for g in self._transcribe_run(audio, offset, lang)).strip()
+        segs = self._transcribe_run(audio, offset, lang)
+        return (" " if lang != "zh" else "").join(g.text for g in segs).strip(), confidence(segs)
 
     def _split_langs(self, audio, s, e):
         """Quem emenda um idioma no outro ("…by Thursday. Resumindo, …") não faz pausa de 250 ms.
@@ -335,12 +343,21 @@ class Transcriber:
             out.append((a, b, lang))
         return out
 
-    def transcribe_chunk(self, audio, offset, words=False):
+    def transcribe_chunk(self, audio, offset, words=False, alt=None):
+        """alt: a mesma fala captada pelo outro caminho (reunião online na mesma sala). Se o principal saiu duvidoso,
+        tenta por ele e fica com o que o Whisper entendeu melhor."""
         if len(audio) < int(SR * 0.4):
             return []
         out = []
         for a, b, lang in self._lang_runs(audio):
-            out += self._transcribe_run(audio[a:b], offset + a / SR, lang, words)
+            segs = self._transcribe_run(audio[a:b], offset + a / SR, lang, words)
+            if alt is not None and confidence(segs) < -0.6 and loudness(alt[a:b]) > 0.01:
+                other = self._transcribe_run(alt[a:b], offset + a / SR, self._pick_lang(alt[a:b]), words)
+                if confidence(other) > confidence(segs) + 0.15:
+                    log.info("Usado o outro microfone em %s: %s -> %s", hms(offset + a / SR),
+                             " ".join(g.text for g in segs), " ".join(g.text for g in other))
+                    segs = other
+            out += segs
         return out
 
     def _prompt(self, lang, offset):
@@ -406,7 +423,7 @@ class Transcriber:
             else:
                 self.ctx.pop(lang, None)
             out.append(Seg(offset + s.start, offset + s.end, lang, text,
-                           [(offset + w.start, offset + w.end, w.word) for w in (s.words or [])]))
+                           [(offset + w.start, offset + w.end, w.word) for w in (s.words or [])], s.avg_logprob))
         if bad and hot:  # a própria dica atrapalhou: tenta sem ela
             return self._transcribe_run(audio, offset, lang, words, hot=False)
         return out
@@ -448,11 +465,12 @@ class MicRecorder:
     """Captura do microfone com corte por silêncio (energia adaptativa).
     Cada trecho fechado vai para on_chunk(audio_16k, offset_s); no fim envia None.
     loop: sysaudio.Loopback, para somar o som do PC (reunião online). device None = só o som do PC.
+    tracks_path: guarda microfone e PC separados (estéreo), para tracks.clean() juntar direito no fim.
     on_level(mic, pc): volume de cada um, umas 3 vezes por segundo."""
 
-    def __init__(self, device, on_chunk, cfg, wav_path, loop=None, on_level=None):
+    def __init__(self, device, on_chunk, cfg, wav_path, loop=None, on_level=None, tracks_path=None):
         self.device = device
-        self.loop, self.on_level, self.mixer = loop, on_level, None
+        self.loop, self.on_level, self.mixer, self.tracks_path = loop, on_level, None, tracks_path
         self.on_chunk = on_chunk
         self.max_s = cfg["mic_max_chunk_s"]
         self.silence_s = cfg["mic_silence_s"]
@@ -525,6 +543,12 @@ class MicRecorder:
         wav.setnchannels(1)
         wav.setsampwidth(2)
         wav.setframerate(SR)
+        duo = None
+        if self.tracks_path:
+            duo = wave.open(self.tracks_path, "wb")
+            duo.setnchannels(2)
+            duo.setsampwidth(2)
+            duo.setframerate(SR)
         buf, buf_len, buf_peak = [], 0, 0.0
         floor = None  # piso de ruído: cai na hora, sobe devagar (~2x a cada 2 min)
         silent_run = 0.0
@@ -569,7 +593,10 @@ class MicRecorder:
                         self.on_level(*top)
                         top = [0.0, 0.0]
                 if pc is not None:
-                    block = self.mixer(block, pc)
+                    n = min(len(block), len(pc))
+                    if duo:
+                        duo.writeframes((np.clip(np.stack([block[:n], pc[:n]], 1), -1, 1) * 32767).astype("<i2").tobytes())
+                    block = self.mixer(block[:n], pc[:n])
                 wav.writeframes((np.clip(block, -1, 1) * 32767).astype("<i2").tobytes())
                 rms = rms_of(block)
                 floor = rms if floor is None else min(floor * 1.0005, max(rms, 1e-5))
@@ -591,6 +618,8 @@ class MicRecorder:
             log.error("Erro na captura: %s", traceback.format_exc())
         finally:
             wav.close()
+            if duo:
+                duo.close()
             self.on_chunk(None)
 
 

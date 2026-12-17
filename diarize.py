@@ -229,7 +229,16 @@ def _refine(labels, X, rounds=8):
     return labels
 
 
-def _drop_tiny(labels, X, min_total=2.5):
+def _noisy(X):
+    """Quanto a gravação embaralha as vozes (0 = normal). Áudio de chamada picotado deixa até a mesma pessoa pouco
+    parecida com ela mesma, e o limite normal cria um falante para cada frase."""
+    if len(X) < 16:
+        return 0.0
+    V = np.array([x[2] for x in X])
+    return max(0.0, 0.55 - float(np.median((V @ V.T - 2 * np.eye(len(V))).max(1))))
+
+
+def _drop_tiny(labels, X, min_total=2.5, alike=0.2):
     """Grupo com pouquíssima fala costuma ser ruído: vai para o mais parecido, a menos que a voz
     seja realmente diferente."""
     while True:
@@ -240,7 +249,7 @@ def _drop_tiny(labels, X, min_total=2.5):
             if tot[k] >= min_total or not others:
                 return labels
             b = max(others, key=lambda c: float(C[k] @ C[c]))
-            if float(C[k] @ C[b]) >= 0.2:
+            if float(C[k] @ C[b]) >= alike:
                 labels = [b if q == k else q for q in labels]
                 break
         else:
@@ -262,8 +271,12 @@ def _join(labels, X, sim):
 JOIN_SIM = 0.55
 
 
-def _group(X, sim):
-    return _drop_tiny(_join(_refine(_cluster(X, sim), X), X, JOIN_SIM), X)
+def _group(X, sim, bad=None):
+    bad = _noisy(X) if bad is None else bad
+    if bad:
+        sim = max(0.5 * sim, sim - 1.4 * bad)
+    lab = _join(_refine(_cluster(X, sim), X), X, JOIN_SIM)
+    return _drop_tiny(lab, X, 5.0, 0.0) if bad > 0.05 else _drop_tiny(lab, X)
 
 
 def _islands(audio, s, e, gap=0.15):
@@ -336,14 +349,14 @@ def _drop_noise(emb, audio, segs, C):
     return out or segs
 
 
-def _speakers(emb, audio, raw, sim, num=0):
+def _speakers(emb, audio, raw, sim, num=0, split=None, bad=None):
     """(trechos com falante final, assinaturas por falante)"""
-    segs, X = _split_changes(emb, audio, raw)
+    segs, X = split or _split_changes(emb, audio, raw)
     if not X:
         return segs, {}
     if num:  # nº informado: fica mais exigente até achar gente suficiente e junta os mais parecidos
         for extra in (0, 0.05, 0.1, 0.15, 0.2, 0.25):
-            lab = _group(X, sim + extra)
+            lab = _group(X, sim + extra, bad)
             if len(set(lab)) >= num:
                 break
         while len(set(lab)) > num:
@@ -356,7 +369,7 @@ def _speakers(emb, audio, raw, sim, num=0):
                 _, a, b = max((float(C[p] @ C[q]), p, q) for p in C for q in C if p < q)
             lab = _refine([b if k == a else k for k in lab], X)
     else:
-        lab = _group(X, sim)
+        lab = _group(X, sim, bad)
     C = _centroids(lab, X)
     final = {x[0]: k for k, x in zip(lab, X)}
     vote = {}  # rótulo original -> falante, para trechos curtos demais para ter assinatura
@@ -378,6 +391,32 @@ def _speakers(emb, audio, raw, sim, num=0):
                     else final[min(known, key=lambda q: abs(q - i))])
     segs = [(s, e, final[i]) for i, (s, e, _) in enumerate(segs)]
     return _short_replies(emb, audio, _drop_noise(emb, audio, segs, C), C), C
+
+
+def _by_track(emb, audio, raw, sim, num, who):
+    """Reunião online: agrupa separado quem está no microfone (1) e quem está na chamada (2); 3 = os dois juntos."""
+    parts = {1: [], 2: []}
+    for s, e, k in raw:
+        w = who[int(s * 100):max(int(s * 100) + 1, int(e * 100))]
+        cut = [0, *(np.flatnonzero(np.diff(w)) + 1).tolist(), len(w)] if len(w) else []
+        runs = [(a, int(w[a])) for a, b in zip(cut, cut[1:]) if b - a >= 30 and w[a] < 3]
+        if len({t for _, t in runs}) < 2:  # trecho de uma faixa só, o normal. Senão a segmentação juntou gente das duas
+            runs = [(0, 1 if (w == 1).sum() > (w == 2).sum() else 2)]
+        edges = [s, *(s + a / 100 for a, _ in runs[1:]), e]
+        for (_, t), a, b in zip(runs, edges, edges[1:]):
+            parts[t].append((a, b, k))
+    split = {t: _split_changes(emb, audio, p) for t, p in parts.items() if p}
+    bad = _noisy([x for _, X in split.values() for x in X])
+    out, C, n = [], {}, 0
+    for t, sp in split.items():
+        go = lambda want: _speakers(emb, audio, parts[t], sim, want, sp, bad)
+        segs, c = go(max(1, num - n) if num and n else 0)
+        if num and t == 1 and 2 in split and len({k for *_, k in segs}) >= num:  # deixa lugar para quem está na chamada
+            segs, c = go(max(1, num - 1))
+        out += [(s, e, (t, k)) for s, e, k in segs]
+        C.update({(t, k): v for k, v in c.items()})
+        n = len({k for *_, k in segs})
+    return sorted(out), C
 
 
 def _worker(a):
@@ -406,7 +445,12 @@ def _worker(a):
 
         res = so.OfflineSpeakerDiarization(cfg).process(audio, callback=progress).sort_by_start_time()
         segs = [(float(r.start), float(r.end), int(r.speaker)) for r in res]
-        segs, E = _speakers(emb, audio, segs, a.sim, a.num) if segs else ([], {})
+        if not segs:
+            E = {}
+        elif a.tracks:
+            segs, E = _by_track(emb, audio, segs, a.sim, a.num, np.load(a.tracks))
+        else:
+            segs, E = _speakers(emb, audio, segs, a.sim, a.num)
         order = {}
         for _, _, k in segs:  # Falante 1 = primeiro a falar
             order.setdefault(k, len(order) + 1)
@@ -426,15 +470,22 @@ def _worker(a):
 
 # --------------------------------------------------------------------------- Lado do app
 class Job:
-    """Diarização em segundo plano. wait() devolve {"segs": [...], "speakers": [...]}."""
+    """Diarização em segundo plano. wait() devolve {"segs": [...], "speakers": [...]}.
+    tracks: de qual faixa veio cada quadro de 10 ms (tracks.clean). Quem está no microfone não é quem está na chamada."""
 
-    def __init__(self, wav, model_dir, num=0, sim=0.38, embed=False):
+    def __init__(self, wav, model_dir, num=0, sim=0.38, embed=False, tracks=None):
         self.out = f"{wav}.{uuid.uuid4().hex[:8]}.json"
+        self.npy = None
+        if tracks is not None:
+            self.npy = self.out[:-5] + ".npy"
+            np.save(self.npy, np.asarray(tracks, np.uint8))
         self.done, self.total = 0, 0
         self.tail = []
         threads = max(1, min(4, (os.cpu_count() or 2) // 2))
         cmd = [sys.executable, "-X", "utf8", os.path.abspath(__file__), "--wav", wav, "--out", self.out,
-               "--models", model_dir, "--num", str(num), "--sim", str(sim), "--threads", str(threads)] + (["--embed"] if embed else [])
+               "--models", model_dir, "--num", str(num), "--sim", str(sim), "--threads", str(threads)]
+        cmd += ["--embed"] if embed else []
+        cmd += ["--tracks", self.npy] if self.npy else []
         self.p = subprocess.Popen(
             cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
             errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -471,8 +522,9 @@ class Job:
         if self.p.poll() is None:
             self.p.kill()
             self.p.wait()
-        if os.path.exists(self.out):
-            os.remove(self.out)
+        for p in (self.out, self.npy):
+            if p and os.path.exists(p):
+                os.remove(p)
 
 
 def assign(segs, diar, fix=lambda t: t):
@@ -528,6 +580,8 @@ def assign(segs, diar, fix=lambda t: t):
             text = fix("".join(r["w"]).strip())
             if text:
                 out.append(dict(start=r["start"], end=r["end"], lang=g.lang, text=text, spk=r["spk"]))
+                if len(runs) > 1:
+                    out[-1]["cut"] = True  # pedaço de uma fala maior: o idioma foi visto com mais contexto
     return out
 
 
@@ -596,4 +650,5 @@ if __name__ == "__main__":
     ap.add_argument("--sim", type=float, default=0.38)
     ap.add_argument("--threads", type=int, default=2)
     ap.add_argument("--embed", action="store_true")
+    ap.add_argument("--tracks")
     _worker(ap.parse_args())

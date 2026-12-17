@@ -210,12 +210,13 @@ class Level:
     """Aproxima o volume das falas de um nível comum, devagar e sem amplificar silêncio."""
     TARGET, GATE, MAX = 0.06, 0.006, 6.0
 
-    def __init__(self):
-        self.level, self.gain = None, 1.0
+    def __init__(self, owner=False):
+        """owner: faixa de uma pessoa só. Som bem mais baixo que a voz dela é de outra pessoa ao fundo e não muda o volume."""
+        self.level, self.gain, self.low = None, 1.0, 0.25 if owner else 0.0
 
     def __call__(self, x):
         r = rms(x)
-        if r > self.GATE:
+        if r > self.GATE and (self.level is None or r > self.low * self.level):
             self.level = r if self.level is None else max(r, self.level * 0.997) if r < self.level else 0.7 * self.level + 0.3 * r
         want = min(self.MAX, max(0.4, self.TARGET / self.level)) if self.level else 1.0
         new = self.gain + 0.25 * (want - self.gain)
@@ -225,17 +226,18 @@ class Level:
 
 
 class Mixer:
-    """Microfone + som do PC em uma faixa só, em blocos de ~0,1 s a 16 kHz."""
+    """Microfone + som do PC em uma faixa só, em blocos de ~0,1 s a 16 kHz. É a prévia ao vivo:
+    depois de parar, tracks.clean() refaz a junção com a gravação inteira."""
     HIST = SR  # 1 s para procurar o eco
 
     def __init__(self):
-        self.mic_lv, self.pc_lv = Level(), Level()
+        self.mic_lv, self.pc_lv = Level(owner=True), Level()
         self.m = np.zeros(self.HIST, np.float32)
         self.s = np.zeros(self.HIST, np.float32)
         self.echo, self.ratio, self.duck = 0, None, 1.0
         w = np.fft.rfftfreq(2 * self.HIST, 1 / SR)
         self.band = (w > 250) & (w < 3500)
-        self.pc_rms = []
+        self.pc_rms, self.hold = [], 0
 
     def _find_echo(self):
         """O microfone está ouvindo o som do PC? Procura o mesmo sinal nos dois (correlação com fase, GCC-PHAT)."""
@@ -266,6 +268,10 @@ class Mixer:
             if self.echo and self.ratio and rm < 2.5 * self.ratio * loud:
                 want = 0.08  # só eco; se alguém da sala falar por cima, o nível passa disso
         self.echo = max(0, self.echo - 1)
+        # colega na mesma sala: o microfone ouve baixinho quem também está chegando pela chamada
+        self.hold = 4 if self.mic_lv.level is None or rm > 0.2 * self.mic_lv.level else max(0, self.hold - 1)
+        if not self.hold:
+            want = min(want, 0.15)
         gain = np.linspace(self.duck, want, n, dtype=np.float32)
         self.duck = want
         speaking = self.mic_lv(mic) if want == 1.0 else mic * self.mic_lv.gain
