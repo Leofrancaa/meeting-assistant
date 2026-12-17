@@ -41,11 +41,41 @@ OPEN_RE = re.compile(
     r"\bainda não\b|\bnão (?:aprov|sei|cheg|confirm|defin)\w*|\bfaltam?\b|\bpendente|\bem aberto\b|\bdepende|\baguard|"
     r"\besperando\b|\bnot (?:yet|sure|approved|confirmed)\b|\b(?:haven't|hasn't|don't know|pending|waiting|depends)\b|"
     r"还没|没到|没有到|不知道|不确定|还在等|可能要", re.IGNORECASE)
+# ficou para depois, mesmo que alguém tenha respondido alguma coisa
+DEFER_RE = re.compile(r"próxim\w+ (?:reuni|semana)|\bdepois (?:a gente|eu|nós|vemos)|\bnext (?:meeting|week)|\blater\b|\bnão tenho certeza|"
+                      r"\bif \w+ confirm|\bse (?:a|o) \w+ confirmar|下次|再(?:说|定|看|确认)", re.IGNORECASE)
+# quem responde oferecendo a solução: "podemos estabelecer um cronograma", "teremos suporte"
+OFFER_RE = re.compile(r"\b(?:podemos|consigo|conseguimos|teremos|faremos|vamos|ofere\w+|garant\w+)\b|\bwe(?:'ll|’ll| will| can)\b|可以|我们(?:会|能|将)", re.IGNORECASE)
+TALK_RE = re.compile(r"(?:discuti|fala|conversa|alinha|entende|apresenta|trata|negocia|avalia|defini|sabe)r?\b|"
+                     r"(?:discuss|talk|align|understand|present|know|negotiate|review|define|address)\b|讨论|谈|了解|介绍|协商|确定", re.IGNORECASE)
+WITH_RE = re.compile(r"\b(?:com|with)\b|\btalk to\b|[与跟和]", re.IGNORECASE)  # "falar com o RH" é tarefa
 PROBLEM_RE = re.compile(
     r"\b(?:problem|falh|perd(?:eu|a)|rejeit|atras|parou|parando|linha parada|queb|erro|defeito|reclam|abaixo d|acima d|risco|"
     r"issue|fail|lost|reject|delay|stopp|broke|error|defect|complain|below|above|risk)|问题|故障|丢失|误判|停线|延迟|低于|高于|报废", re.IGNORECASE)
 STOP = {"para", "pelo", "pela", "pelos", "pelas", "sobre", "ainda", "antes", "apos", "depois", "quando",
         "with", "from", "that", "this", "after", "befor", "when", "into", "which", "final", "sera"}
+
+
+_PT = set("de da das dos que não para uma com em na nas nos pela pelo pelos pelas foi são será está equipe ao aos às seu sua como mais também já até sobre entre".split())
+_PT_SURE = {"não", "que", "equipe", "reunião", "uma", "para", "pela", "pelo", "será", "também"}
+_EN = set("the and of to is are was were will with from that this be not has have their they which by for".split())
+
+
+def mixed(text, lang, names=()):
+    """A frase tem pedaço em outro idioma? ("Ricardo, representante da equipe, welcomes the participants")
+    Só olha palavra de ligação: termo técnico em inglês no meio do português é normal."""
+    t = re.sub(r"|".join(map(re.escape, sorted(names, key=len, reverse=True))) or r"$^", " ", text)
+    t = re.sub(r"\b[A-ZÀ-Ý][\w-]+ (?:d[aeo]s?) [A-ZÀ-Ý][\w-]+", " ", t)  # Rio de Janeiro, Ana da Silva
+    words = re.findall(r"[^\W\d_]+", t)
+    low = [w for w in words if w == w.lower() and not CJK_RE.search(w)]
+    pt, en = [w for w in low if w in _PT], [w for w in low if w in _EN]
+    sure = [w for w in low if w in _PT_SURE or re.search(r"[ãõç]", w)]
+    if lang == "português":
+        return len(en) >= 2
+    if lang == "English":
+        return len(pt) >= 2 or bool(sure)
+    run = re.search(r"(?:\b[a-zà-ÿ]+ ){2,}[a-zà-ÿ]+", t)  # "检查o suporte da prensa"
+    return len(pt) + len(en) >= 2 or bool(sure) or bool(run and (pt or en))
 
 
 # --------------------------------------------------------------------------- prompts
@@ -131,6 +161,22 @@ Recebe UMA linha e responde o tipo dela:
 - "conversa": cumprimento, agradecimento, concordância, pergunta, pedido para alguém falar, teste de som."""
 
 
+def task_prompt(num):
+    return f"""Transcrição de uma reunião ([quem fala] fala, em português, inglês e chinês):
+{num}
+
+Recebe UMA tarefa anotada na ata e responde:
+- "depois": alguém ficou de fazer isso depois da reunião, ou ficou combinado que será feito.
+- "pronto": alguém disse que isso já está feito ou resolvido.
+- "conversa": foi só um assunto que eles queriam tratar, e trataram ali mesmo."""
+
+
+def one_lang_prompt(lang):
+    name = {"português": "Brazilian Portuguese", "English": "English", "中文": "Simplified Chinese"}.get(lang, lang)
+    return (f"The text below is from meeting minutes and mixes languages. Rewrite it entirely in {name}: translate the words that are in "
+            "another language and keep the rest, the names, the acronyms and the numbers as they are.")
+
+
 def title_prompt(lang):
     return f"""Você dá o título da ata de uma reunião em {NAME.get(lang, lang)}. Recebe os assuntos e o resumo.
 - titulo: até 12 palavras, com os 2 ou 3 assuntos principais. Não diga que algo foi resolvido ou aprovado. Sem "reunião", "resumo" nem "ações".
@@ -152,6 +198,8 @@ TOPICS_SCHEMA = _obj({"topicos": {"type": "array", "items": _obj({
     "titulo": _STR, "frases": {"type": "array", "items": _obj({"linhas": _INTS, "texto": _STR})}})}})
 TITLE_SCHEMA = _obj({"titulo": _STR})
 JUDGE_SCHEMA = _obj({"resposta": {"type": "string", "enum": ["dito", "parte", "inventado"]}})
+TASK_SCHEMA = _obj({"resposta": {"type": "string", "enum": ["depois", "pronto", "conversa"]}})
+TEXT_SCHEMA = _obj({"texto": _STR})
 KIND_SCHEMA = _obj({"tipo": {"type": "string", "enum": ["objetivo", "trabalho", "pessoal", "conversa"]}})
 REWRITE_SCHEMA = _obj({"frase": _STR, "titulo": _STR})
 
@@ -297,7 +345,39 @@ class Minutes:
         # próximo passo sem linha de origem é invenção
         items["proximos_passos"] = [x for x in items["proximos_passos"] if x[1]]
         self.check(rows, first, num, names, acts, items["pendencias"])
+        acts = self.sift(rows, first, num, acts)
+        items["pendencias"] = [x for x in items["pendencias"] if not self.solved(x[1], rows, first)]
         return num, acts, items
+
+    def sift(self, rows, first, num, acts):
+        """Tira da lista o que não é tarefa ("precisamos discutir os valores", "a logística está alinhada"). Só pergunta do que
+        não tem prazo nem um "eu faço" na linha. "Vamos trocar" continua sem dono: pode ser o lado de quem falou ou todos, e o
+        modelo não sabe dizer qual."""
+        nd, out = self.L["nd"], []
+        for a in acts:
+            said = [rows[i - first] for i in a["linhas"]]
+            if a["prazo"] == nd and said and not any(COMMIT_RE.search(t) for _, t in said):
+                self.status(self.tag("conferindo tarefas"))
+                v = self.ask(task_prompt(num), "TAREFA: " + a["tarefa"], TASK_SCHEMA, lang=False).get("resposta")
+                if v == "pronto" or (v == "conversa" and TALK_RE.match(a["tarefa"]) and not WITH_RE.search(a["tarefa"])):
+                    log.info("Ação tirada (%s): %s | %s", v, a["responsavel"], a["tarefa"])
+                    continue
+            out.append(a)
+        return out
+
+    @staticmethod
+    def solved(lines, rows, first):
+        """A pendência foi respondida logo em seguida, com uma oferta de outra pessoa?"""
+        if not lines or any(OPEN_RE.search(rows[i - first][1]) or DEFER_RE.search(rows[i - first][1]) for i in lines):
+            return False
+        i = max(lines)
+        if i - first + 1 >= len(rows):
+            return False
+        who, nxt = rows[i - first + 1]
+        done = who != rows[i - first][0] and bool(OFFER_RE.search(nxt)) and not OPEN_RE.search(nxt) and not DEFER_RE.search(nxt)
+        if done:
+            log.info("Pendência respondida na própria reunião, linhas %s", lines)
+        return done
 
     def due(self, text, lines, rows, first):
         """Prazo só com dia que foi dito: "amanhã (segunda-feira)" perde o parêntese inventado, "até quinta" volta a ser sexta."""
@@ -432,6 +512,15 @@ class Minutes:
                 return f"{who} não assumiu nada"
         return ""
 
+    def one_lang(self, text):
+        """Frase que misturou idiomas é reescrita num só."""
+        if not text or not mixed(text, self.lang, self.names):
+            return text
+        new = cap(self.ask(one_lang_prompt(self.lang), text, TEXT_SCHEMA, lang=False).get("texto"))
+        ok = new and not mixed(new, self.lang, self.names) and nums(new) == nums(text)
+        log.info("Ata: idioma misturado %s: %s%s", "corrigido" if ok else "não corrigido", text, f" -> {new}" if ok else "")
+        return new if ok else text
+
     def rewrite(self, system, lines, rows, first, need="", current=""):
         """Escreve a frase de novo só com as linhas dela, sem mostrar a versão errada (senão ele a copia).
         Com `current`, só encaixa na frase atual a sigla que faltou."""
@@ -480,6 +569,10 @@ class Minutes:
                         keep.append(s)
                         seen.append((s, f, ls))
                 part[0] = keep
+        for t in out:
+            t["titulo"] = self.one_lang(t["titulo"])
+            for part in t["frases"]:
+                part[0] = [self.one_lang(s) for s in part[0]]
         dot = (".", "。")[self.lang == "中文"]
         for t in out:
             t["frases"] = [(cap(re.sub(r"[;；]$", "", s) + ("" if re.search(r"[.!?。！？]$", s) else dot)), p[1]) for p in t["frases"] for s in p[0]]
@@ -572,8 +665,17 @@ class Minutes:
         def covered(ls, task=""):
             near = [s for t in out for p in t["frases"] if set(p[1]) & set(ls) for s in p[0]]
             return bool(near) and same(task, " ".join(near), 0.5)
-        for ls, task in [(a["linhas"], a["tarefa"]) for a in acts] + [(x[1], x[0]) for k in ("decisoes", "pendencias") for x in items[k]]:
-            ls = ls[:3]
+        def near(ls, last=False):
+            """Um trecho só da conversa. Com linhas distantes, a frase saía juntando dois assuntos."""
+            runs = []
+            for i in sorted(ls):
+                if runs and i - runs[-1][-1] <= 2:
+                    runs[-1].append(i)
+                else:
+                    runs.append([i])
+            return (runs[-1] if last else runs[0])[:3] if runs else []
+        for ls, task in [(near(a["linhas"]), a["tarefa"]) for a in acts] + \
+                [(near(x[1], k == "decisoes"), x[0]) for k in ("decisoes", "pendencias") for x in items[k]]:
             if ls and not covered(ls, task):
                 s, title = self.rewrite(wsys, ls, rows, first)
                 s = self.tidy(s, acts)
@@ -614,6 +716,8 @@ class Minutes:
             kind = self.ask(kind_prompt(num), f"{i}. [{who}] {t}", KIND_SCHEMA, lang=False).get("tipo")
             if kind not in ("objetivo", "trabalho"):
                 continue
+            if kind == "objetivo" and i > max(6, 0.15 * self.total):
+                kind = "trabalho"  # no fim da reunião ninguém mais diz para que ela serve
             g = groups[-1] if groups else None
             if g and g[0] == kind and g[1][-1] == i - 1 and len(g[1]) < 3:
                 g[1].append(i)
@@ -659,7 +763,8 @@ class Minutes:
                 per[n] = per.get(n, 0) + 1
                 picked.append((n, k, s))
         text = ("" if self.lang == "中文" else " ").join(s for _, _, s in sorted(picked))
-        src = "ASSUNTOS\n" + "\n".join(f"- {t['titulo']}" for t in topics[:25]) + "\n\nRESUMO\n" + text
+        heads = [t["titulo"] for t in topics if not GOAL_RE.search(t["titulo"])] or [t["titulo"] for t in topics]
+        src = "ASSUNTOS\n" + "\n".join(f"- {t}" for t in heads[:25]) + "\n\nRESUMO\n" + text
         title = cap(self.ask(title_prompt(self.lang), src, TITLE_SCHEMA).get("titulo")).rstrip(".") if topics else ""
         if not title or (RESOLVED_RE.search(title) and not RESOLVED_RE.search(text)):
             title = topics[0]["titulo"] if topics else ""
@@ -680,7 +785,7 @@ class Minutes:
         tot = len(chunks)
         tag = lambda i, msg: f"Ata: trecho {i}/{tot} · {msg}…" if tot > 1 else f"Ata: {msg}…"
         gl = core.glossary.load(core.APP_DIR)
-        self.names = list(dict.fromkeys(w for w, _ in rows))
+        self.names, self.total = list(dict.fromkeys(w for w, _ in rows)), len(rows)
         self.clp = self.lang == "português" and any(re.search(r"\bCLP", t) for _, t in rows)  # CLP e PLC na mesma ata: fica CLP
         self.shown = {}
         self.terms = {self.local(t) for t, _ in gl.terms if not CJK_RE.search(t) and re.search(r"[A-Z]", t)}
@@ -697,6 +802,9 @@ class Minutes:
                 for x in v:
                     if not any(same(x[0], y[0]) for y in items[k]):
                         items[k].append(x)
+        for a in acts:
+            a["tarefa"] = self.one_lang(a["tarefa"])
+        items = {k: [(self.one_lang(t), ls) for t, ls in v] for k, v in items.items()}
         self.status("Ata: escrevendo o resumo…")
         title, summary = self.summary(topics, acts, items)
         topics = [{"titulo": t["titulo"], "resumo": ("" if self.lang == "中文" else " ").join(s for s, _ in t["frases"])} for t in topics]

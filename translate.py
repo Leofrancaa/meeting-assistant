@@ -10,7 +10,7 @@ import re
 import app as core
 import dates
 from app import CJK_RE, LABELS, log
-from minutes import ACR_RE, NOT_ACR, accents, nums, sentences
+from minutes import ACR_RE, NOT_ACR, accents, mixed, nums, sentences
 
 CODES = {"português": "pt", "English": "en", "中文": "zh"}
 NAMES = {"português": "Brazilian Portuguese", "English": "English", "中文": "Simplified Chinese"}
@@ -50,6 +50,7 @@ exposição = exposure = 曝光
 chamado = ticket = 工单
 cronograma = schedule = 进度计划
 prazo = deadline = 截止日期
+Fórmula 1 = Formula 1 = F1
 Camaçari = Camaçari = 卡马萨里""".split("\n")]
 # sigla que vira palavra ou outra sigla quando muda de idioma
 EQUIV = {"RH": ("HR", "人力", "人事"), "HR": ("RH", "人力", "人事"), "TI": ("IT", "信息技术"), "IT": ("TI", "信息技术"),
@@ -90,7 +91,7 @@ def proper_nouns(texts):
         words = re.findall(r"[^\W\d_]{3,}", t)
         if len(words) > 2 and sum(w[0].isupper() for w in words) > 0.5 * len(words):
             continue
-        for m in re.finditer(r"(?<=[a-zà-ÿ,;] )([A-ZÀ-Ý][a-zà-ÿ]+(?:-[A-ZÀ-Ý][a-zà-ÿ]+)*)", t):
+        for m in re.finditer(r"(?<=[a-zà-ÿ,;] )([A-ZÀ-Ý][a-zà-ÿ]+(?:-[A-ZÀ-Ý][a-zà-ÿ]+)*)(?! \d)", t):
             if not {m[1].lower(), m[1].lower().split("-")[0]} & (_NOT_NAME | {t[0].lower() for t in TERMS}):
                 out[m[1]] = out.get(m[1], 0) + 1
     return sorted(out, key=out.get, reverse=True)[:15]
@@ -107,7 +108,7 @@ def problem(a, b, dst, names):
             return "idioma"
     elif zh and zh > 0.1 * letters:
         return "idioma"
-    if b == a and len(a.split()) > 3:
+    if (b == a and len(a.split()) > 3) or mixed(b, dst, names):
         return "idioma"
     for n in nums(a) - nums(b):
         if not re.search(rf"(?<!\d){re.escape(n.rstrip('%'))}(?!\d)", b):  # "dia 18" e "18日" não contam como número

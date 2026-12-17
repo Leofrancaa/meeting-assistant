@@ -9,6 +9,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import tarfile
@@ -548,10 +549,10 @@ def assign(segs, diar, fix=lambda t: t):
         return best
 
     out = []
-    for g in segs:
+    for n_seg, g in enumerate(segs):
         words = getattr(g, "words", None)
         if not words:
-            out.append(dict(start=g.start, end=g.end, lang=g.lang, text=g.text, spk=who(g.start, g.end)))
+            out.append(dict(start=g.start, end=g.end, lang=g.lang, text=g.text, spk=who(g.start, g.end), seg=n_seg))
             continue
         runs, fallback = [], who(g.start, g.end)
         for s, e, w in words:
@@ -581,10 +582,49 @@ def assign(segs, diar, fix=lambda t: t):
         for r in runs:
             text = fix("".join(r["w"]).strip())
             if text:
-                out.append(dict(start=r["start"], end=r["end"], lang=g.lang, text=text, spk=r["spk"]))
-                if len(runs) > 1:
-                    out[-1]["cut"] = True  # pedaço de uma fala maior: o idioma foi visto com mais contexto
+                out.append(dict(start=r["start"], end=r["end"], lang=g.lang, text=text, spk=r["spk"], seg=n_seg))
+    return _sew(out)
+
+
+def _sew(falas):
+    """"O valor" | "vai" | "estar em torno de…": uma ou duas palavras soltas no meio de uma frase são erro de fronteira da
+    diarização, não outra pessoa falando. Voltam para quem está com a frase, e a fala cortada é costurada."""
+    ends = lambda x: bool(re.search(r"[.!?…。！？]$", x["text"]))
+    for i, x in enumerate(falas):
+        if ends(x) or len(x["text"].split()) > 2 or diar_cjk(x["text"]) > 3:
+            continue
+        p, q = falas[i - 1] if i else None, falas[i + 1] if i + 1 < len(falas) else None
+        before = p and p["lang"] == x["lang"] and not ends(p) and x["start"] - p["end"] < 1
+        after = q and q["lang"] == x["lang"] and q["text"][:1].islower() and q["start"] - x["end"] < 1
+        if before and after and p["spk"] != q["spk"]:
+            before = False  # "…" | "Da" | "nossa parte, a logística": a palavra abre a frase seguinte
+        if before or after:
+            x["spk"] = p["spk"] if before else q["spk"]
+    out, pieces = [], {}
+    for x in falas:
+        if out and out[-1]["seg"] == x["seg"] and out[-1]["spk"] == x["spk"]:
+            out[-1]["text"] += ("" if x["lang"] == "zh" else " ") + x["text"]
+            out[-1]["end"] = x["end"]
+        else:
+            out.append(dict(x))
+            pieces[x["seg"]] = pieces.get(x["seg"], 0) + 1
+    for a, b in zip(out, out[1:]):  # a troca caiu uma ou duas palavras fora do ponto final
+        if a["seg"] != b["seg"] or not b["text"][:1].islower():
+            continue
+        head = re.match(r"((?:\S+\s+)?\S*[.!?…])\s+(?=\S)", b["text"])
+        tail = re.search(r"(?<=[.!?…])\s+((?:\S+\s+)?\S+)$", a["text"])
+        if head and not ends(a):
+            a["text"], b["text"] = f"{a['text']} {head[1]}", b["text"][head.end():]
+        elif tail and not ends(a):
+            a["text"], b["text"] = a["text"][:tail.start()], f"{tail[1]} {b['text']}"
+    for x in out:
+        if pieces[x.pop("seg")] > 1:
+            x["cut"] = True  # pedaço de uma fala maior: o idioma foi visto com mais contexto
     return out
+
+
+def diar_cjk(t):
+    return len(re.findall(r"[\u4e00-\u9fff]", t))
 
 
 class Voices:

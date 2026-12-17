@@ -296,7 +296,11 @@ class Runner:
                 u = use.setdefault(x["spk"], {})
                 u[x["lang"]] = u.get(x["lang"], 0) + d
 
+        spoken = {l for u in use.values() for l in u}  # idiomas em que alguém de fato falou nesta reunião
+
         def suspect(x):
+            if spoken and x["lang"] not in spoken:
+                return True
             u = use.get(x["spk"])
             if not u:
                 return id(x) not in cut  # pedaço solto de uma fala maior: o idioma foi visto com mais contexto
@@ -322,14 +326,21 @@ class Runner:
                 continue
             tot = sum(u.values()) + len(tr.langs)
             score = {k: max(p, 1e-3) * (u.get(k, 0) + 1) / tot for k, p in probs.items()}
+            stray = spoken and x["lang"] not in spoken  # "Daim, prezdobri", "Thank you" numa reunião toda em português
+            if stray:
+                score = {k: v for k, v in score.items() if k in spoken}
             best = max(score, key=score.get)
             if best == x["lang"]:
                 continue
             text, sure = tr.redo(clip, a, best)
+            here = tr.redo(clip, a, x["lang"])[1]
+            log.info("Idioma em dúvida %s: [%s] %s (%.2f) | [%s] %s (%.2f)", hms(x["start"]), x["lang"], x["text"], here, best, text, sure)
             # a detecção erra em pedaço curto ou áudio ruim: só troca se o Whisper entender melhor no outro idioma
-            if text and sure > tr.redo(clip, a, x["lang"])[1] + 0.05:
-                log.info("Idioma corrigido %s: [%s] %s -> [%s] %s", hms(x["start"]), x["lang"], x["text"], best, text)
+            if text and (sure > here + 0.05 or (stray and sure > -1.0)):
                 x["lang"], x["text"] = best, text
+            elif stray and (here < -0.6 or len(x["text"].split()) <= 2):
+                x["text"] = ""  # ninguém falou esse idioma e no da reunião também não deu para entender: é ruído
+        segs[:] = [x for x in segs if x["text"]]
 
     def _build_speakers(self, d, segs, mid, audio, known=None):
         known = [(sp["name"], diarize.unit(sp["embedding"])) for sp in known or [] if sp.get("name") and sp.get("embedding")]

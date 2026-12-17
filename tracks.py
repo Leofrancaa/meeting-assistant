@@ -77,6 +77,7 @@ def find_lag(M, P, win=1500, hop=750):
     if z > 5 and not good:
         return np.array([best + LO] * len(mid)), mid
     if not good or (z <= 5 and len(good) < max(2, 0.15 * len(each))):
+        log.info("Faixas: sem voz repetida, cada uma no seu tempo")
         return None
     lags = [each[min(good, key=lambda g: abs(g - i))][0] + LO for i in range(len(each))]
     return np.array(lags), mid
