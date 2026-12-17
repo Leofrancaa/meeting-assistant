@@ -234,6 +234,15 @@ NOT_ACR = {"OK", "AM", "PM", "TV"}
 # "ficou em 82% abaixo da meta de 90%" se lê como 82 pontos abaixo
 TARGET_RE = re.compile(r"(\d%) (?=(?:abaixo|acima|below|above|under|over) (?:d[aoe]s?|the|its|their|a|o)\b[^.,;]{0,20}\d)")
 CAUSE_RE = re.compile(r"\s*,?\s+(?:devido a|por causa d|due to|because|causando|causing|leading to|levando a).*$|[，,]?(?:由于|导致).*$", re.IGNORECASE)
+# "…e enfatizou esse ponto": rabicho que a LLM põe e ninguém disse
+FILLER_RE = re.compile(
+    r",? e (?:também )?(?:enfatiz|reforç|destac|ressalt|salient|reiter)\w* (?:(?:ess|est)[ea] (?:ponto|fato|quest[aã]o)|isso|(?:a|sua) importância(?: disso| desse ponto)?)(?=\s*[.;,]|\s*$)"
+    r"|,? and (?:also )?(?:emphasi[sz]|stress|highlight|reiterat|reinforc)\w* (?:(?:this|that) (?:point|fact|matter)|this|its importance)(?=\s*[.;,]|\s*$)"
+    r"|[，,]?(?:并且?|且|同时)?(?:再次)?强调了?(?:这一点|此点|这一观点|这一问题|其?重要性)(?=[。；，]|\s*$)", re.IGNORECASE)
+GOAL_RE = re.compile(  # título de tópico que já trata do objetivo da reunião (e não de "objetivo de produção")
+    r"^(?:objetivos?|propósito|finalidade|purpose|goals?|objectives?)$|(?:objetivo|propósito|finalidade)s? (?:d[aeo]s?|para) (?:a )?(?:reuni|encontro|conversa|chamada)"
+    r"|(?:meeting|call|session)(?:'s)? (?:purpose|goal|aim|objective)|(?:purpose|goal|aim|objective)s? (?:of|for) (?:the |this )?(?:meeting|call|session)"
+    r"|(?:会议|本次会|会).{0,3}(?:目的|目标)|^目的", re.IGNORECASE)
 FUTURE_RE = re.compile(r"\b(?:vai|vão|will|irá)\b|\b[a-zà-ÿ]{3,}r(?:á|ão)\b|将|会", re.IGNORECASE)
 RESOLVED_RE = re.compile(r"\b(?:resolv|solucion|corrigid|fixed|resolution|solved)|解决", re.IGNORECASE)
 EN_PAST = {"send": "sent", "make": "made", "run": "ran", "get": "got", "take": "took", "write": "wrote", "do": "did", "bring": "brought",
@@ -391,7 +400,7 @@ class Minutes:
 
     def tidy(self, text, acts):
         """Consertos que não precisam da LLM: valor x meta e ação futura escrita como já feita."""
-        text = TARGET_RE.sub(r"\1, ", cap(self.local(text)))
+        text = FILLER_RE.sub("", TARGET_RE.sub(r"\1, ", cap(self.local(text))))
         if self.lang == "português":  # "nos últimos duas semanas"
             text = re.sub(r"\b([nd]|pel)?os últimos (\w+) (semanas|horas)\b",
                           lambda m: f"{m[1] or ''}as últimas {'duas' if m[2] == 'dois' else m[2]} {m[3]}", text)
@@ -618,10 +627,15 @@ class Minutes:
             log.info("Ata: fala incluída (%s): %s", kind, s)
             if kind == "trabalho":
                 insert(s, title, ls)
-            elif out and out[0].get("goal"):
-                out[0]["frases"].append([[s], ls])
+                continue
+            t = next((t for t in out if t.get("goal") or GOAL_RE.search(t["titulo"])), None)  # já há um tópico sobre isso
+            if t:
+                out.remove(t)
+                at = next((k for k, p in enumerate(t["frases"]) if p[1] and p[1][0] > ls[0]), len(t["frases"]))
+                t["frases"].insert(at, [[s], ls])
             else:
-                out.insert(0, {"titulo": GOAL.get(self.lang, GOAL["português"]), "frases": [[[s], ls]], "goal": True})
+                t = {"titulo": GOAL.get(self.lang, GOAL["português"]), "frases": [[[s], ls]]}
+            out.insert(0, {**t, "goal": True})
 
     # ------------------------------------------------------------------ resumo
     def summary(self, topics, acts, items):
@@ -633,7 +647,7 @@ class Minutes:
         for n, t in enumerate(topics):
             for k, (s, ls) in enumerate(t["frases"]):
                 total += 1
-                score = 4 * bool(t.get("goal")) + (k == 0) + 2 * ("%" in s) + bool(nums(s)) + 2 * bool(PROBLEM_RE.search(s))
+                score = 4 * (k == 0 and bool(t.get("goal"))) + (k == 0) + 2 * ("%" in s) + bool(nums(s)) + 2 * bool(PROBLEM_RE.search(s))
                 dec = about("decisoes", s, ls)
                 score += 4 * dec + 2 * bool(about("pendencias", s, ls) or OPEN_RE.search(s))
                 # tarefa de alguém já está na tabela de ações

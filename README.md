@@ -175,6 +175,7 @@ Saída em `atas\` ao lado do exe: `*_transcricao.txt`, `*_ata.md`, `*_ata.json`,
 | `num_ctx` | 8192 | baixe para 6144 se o Ollama jogar camadas para a CPU |
 | `chunk_tokens` | 2500 | tamanho de cada trecho no map-reduce da ata |
 | `final_pass` | `true` | microfone: retranscreve a gravação inteira ao parar |
+| `llm_full_gpu` | `true` | põe o modelo da ata inteiro na placa de vídeo. Sozinho, o Ollama deixa parte no processador em placa de 4 GB. Se não couber, volta ao automático |
 | `use_context` | `true` | passa a fala anterior ao Whisper como contexto |
 | `diarization` | `true` | identifica quem fala (interface web) |
 | `diar_similarity` | 0.38 | aparecem falantes demais: diminua; juntou pessoas diferentes: aumente |

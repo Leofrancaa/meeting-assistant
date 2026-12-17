@@ -10,6 +10,13 @@ import os
 import re
 import unicodedata
 
+def nice_name(name):
+    """"leo" -> "Leo", "ana da silva" -> "Ana da Silva". Nome que já tem maiúscula fica como foi escrito."""
+    if name != name.lower():
+        return name
+    return " ".join(w if i and w in ("da", "de", "do", "das", "dos", "e") else w[:1].upper() + w[1:] for i, w in enumerate(name.split(" ")))
+
+
 DEFAULT = """# Siglas, nomes e termos da sua área. Um por linha. Deixe só o que é realmente falado nas reuniões.
 #   SIGLA
 #   SIGLA (significado)

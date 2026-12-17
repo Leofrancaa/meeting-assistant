@@ -94,6 +94,7 @@ DEFAULT_CONFIG = {
     "ollama_url": "http://127.0.0.1:11434",
     "llm_model": "hf.co/unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M",
     "num_ctx": 8192,
+    "llm_full_gpu": True,  # põe o modelo inteiro na placa de vídeo (se não couber, o Ollama divide com o processador)
     "chunk_tokens": 2500,
     "ata_language": "português",
     "output_dir": "atas",
@@ -223,7 +224,7 @@ def voice_names():
     """Nomes das vozes cadastradas: quem participa costuma ser citado."""
     try:
         with open(os.path.join(APP_DIR, "vozes.json"), encoding="utf-8") as f:
-            return list(json.load(f))[:12]
+            return list(dict.fromkeys(map(glossary.nice_name, json.load(f))))[:12]
     except (OSError, ValueError):
         return []
 
@@ -790,12 +791,12 @@ def fix_zh(cfg, texts):
                              {"role": "user", "content": json.dumps(part, ensure_ascii=False)}],
                 "options": {"temperature": 0, "num_ctx": cfg["num_ctx"], "num_predict": 2000}}
         try:
-            resp = ollama_request(cfg, "/api/chat", body, timeout=300)
+            resp = ollama_chat(cfg, body, timeout=300)
         except LLMError as e:
             if "think" not in str(e).lower():
                 raise
             body.pop("think")
-            resp = ollama_request(cfg, "/api/chat", body, timeout=300)
+            resp = ollama_chat(cfg, body, timeout=300)
         try:
             new = json.loads((resp.get("message") or {}).get("content") or "")["frases"]
         except (ValueError, KeyError, TypeError):
@@ -924,6 +925,28 @@ def ollama_request(cfg, path, body=None, timeout=1800):
         raise LLMError(f"Ollama não acessível em {cfg['ollama_url']} ({e})")
 
 
+_no_full_gpu = 0.0  # até quando não insistir em pôr o modelo inteiro na placa de vídeo
+
+
+def ollama_chat(cfg, body, timeout=1800):
+    """/api/chat com o modelo inteiro na placa de vídeo. Em placa de 4 GB o Ollama, por folga, deixa metade no processador
+    e a ata sai ~3x mais devagar, mesmo cabendo. Se não couber, volta para a divisão que ele escolher."""
+    global _no_full_gpu
+    if cfg.get("llm_full_gpu", True) and time.time() > _no_full_gpu:
+        try:
+            return ollama_request(cfg, "/api/chat", {**body, "options": {**body["options"], "num_gpu": 99}}, timeout)
+        except LLMError as e:
+            if "HTTP 5" not in str(e):
+                raise
+            _no_full_gpu = time.time() + 900
+            log.warning("Modelo inteiro na placa de vídeo não deu (%s). Usando a divisão do Ollama.", e)
+    return ollama_request(cfg, "/api/chat", body, timeout)
+
+
+def llm_speed(resp):
+    return f"{resp.get('eval_count', 0) / max(resp.get('eval_duration') or 0, 1) * 1e9:.0f} tok/s" if resp.get("eval_duration") else "?"
+
+
 def ollama_check(cfg):
     try:
         tags = ollama_request(cfg, "/api/tags", timeout=5)
@@ -1036,16 +1059,16 @@ def llm_object(cfg, system, user, schema):
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
                 "options": {"temperature": temp, "num_ctx": cfg["num_ctx"], "num_predict": 3000}}
         try:
-            resp = ollama_request(cfg, "/api/chat", body)
+            resp = ollama_chat(cfg, body)
         except LLMError as e:
             if "think" not in str(e).lower():
                 raise
             body.pop("think")
-            resp = ollama_request(cfg, "/api/chat", body)
+            resp = ollama_chat(cfg, body)
         text = (resp.get("message") or {}).get("content") or ""
         if list(schema["properties"]) != ["resposta"]:  # conferência frase a frase: encheria o log
-            log.info("LLM %s done=%s eval=%s prompt=%s", "/".join(schema["properties"]), resp.get("done_reason"),
-                     resp.get("eval_count"), resp.get("prompt_eval_count"))
+            log.info("LLM %s done=%s eval=%s prompt=%s %s", "/".join(schema["properties"]), resp.get("done_reason"),
+                     resp.get("eval_count"), resp.get("prompt_eval_count"), llm_speed(resp))
         try:
             d = json.loads(text)
             if isinstance(d, dict):
@@ -1082,12 +1105,12 @@ def llm_json(cfg, lang, user_msg, speakers=False, gloss="", system=None):
         if send_think:
             body["think"] = False
         try:
-            resp = ollama_request(cfg, "/api/chat", body)
+            resp = ollama_chat(cfg, body)
         except LLMError as e:
             if send_think and "think" in str(e).lower():  # Ollama antigo / modelo sem suporte a 'think'
                 send_think = False
                 body.pop("think", None)
-                resp = ollama_request(cfg, "/api/chat", body)
+                resp = ollama_chat(cfg, body)
             else:
                 raise
         msg = resp.get("message", {}) or {}

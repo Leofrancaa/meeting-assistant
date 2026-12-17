@@ -375,8 +375,7 @@ class Runner:
                 continue
             old = self._label(sp)
             new = re.sub(r"\s+", " ", NAME_BAD.sub(" ", str(names[str(sp["id"])] or ""))).strip()[:60]
-            if LABEL_RE.match(new):
-                new = ""
+            new = "" if LABEL_RE.match(new) else glossary.nice_name(new)
             if new and remember and sp["embedding"] and not (sp["auto"] and new == sp["name"]):
                 if sp["name"]:
                     self.voices.forget(sp["name"], sp["embedding"])

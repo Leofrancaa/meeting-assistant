@@ -19,6 +19,8 @@ import wave
 
 import numpy as np
 
+from glossary import nice_name
+
 SR = 16000
 log = logging.getLogger("meeting_assistant")
 
@@ -597,9 +599,14 @@ class Voices:
     def load(self):
         try:
             with open(self.path, encoding="utf-8") as f:
-                return json.load(f)
+                d = json.load(f)
         except FileNotFoundError:
             return {}
+        out = {}
+        for k, v in d.items():  # "leo" e "Leo" são a mesma pessoa
+            k = nice_name(k)
+            out[k] = (out.get(k, []) + v)[-self.MAX:]
+        return out
 
     def _save(self, d):
         with open(self.path + ".tmp", "w", encoding="utf-8") as f:
@@ -608,14 +615,14 @@ class Voices:
 
     def add(self, name, embedding):
         with self.lock:
-            d = self.load()
+            d, name = self.load(), nice_name(name)
             d[name] = (d.get(name, []) + [[round(float(x), 5) for x in embedding]])[-self.MAX:]
             self._save(d)
 
     def forget(self, name, embedding):
         """Tira só esta assinatura (nome corrigido depois de salvo)."""
         with self.lock:
-            d = self.load()
+            d, name = self.load(), nice_name(name)
             if name in d:
                 e = unit(embedding)
                 d[name] = [v for v in d[name] if float(unit(v) @ e) < 0.999]
@@ -625,7 +632,7 @@ class Voices:
 
     def remove(self, name):
         with self.lock:
-            d = self.load()
+            d, name = self.load(), nice_name(name)
             found = d.pop(name, None) is not None
             self._save(d)
             return found
