@@ -91,7 +91,26 @@ Rede corporativa bloqueando Hugging Face/Ollama? Faça os downloads em outra red
 .\run_web.bat
 ```
 
-Abre `http://127.0.0.1:8765` no navegador (só aceita conexões da própria máquina). Grava pelo microfone do PC, aceita áudio e `.txt` por arrastar e soltar, mostra a transcrição ao vivo com filtro por idioma, a ata estruturada (ações, decisões, tópicos), o histórico das reuniões (com a lixeira para apagar) e permite regerar a ata em outro idioma. Os arquivos continuam em `atas\`. Porta configurável em `config.json` (`"web_port"`).
+Abre `http://127.0.0.1:8765` no navegador (só aceita conexões da própria máquina). Grava pelo microfone do PC, aceita áudio e `.txt` por arrastar e soltar, mostra a transcrição ao vivo com filtro por idioma, a ata estruturada (ações, decisões, tópicos), o histórico das reuniões (com a lixeira para apagar) e mostra a mesma ata em português, inglês e chinês. Enquanto algo roda, o PC não suspende; quando a ata fica pronta com a tela em outra janela, o navegador avisa (aceite a notificação na primeira vez). Os arquivos continuam em `atas\`. Porta configurável em `config.json` (`"web_port"`).
+
+### A ata nos três idiomas
+
+A ata sai no idioma escolhido em **Ata em** e em seguida é traduzida para os outros dois, frase por frase. Não é uma ata nova: os itens são os mesmos. Números, dias da semana, nomes e siglas são conferidos; a frase que o modelo não conseguir traduzir sem trocar um deles fica no idioma original, com um aviso. A bolinha verde no idioma mostra que aquela versão existe.
+
+- **Editar** a versão principal atualiza as outras, só nas frases que mudaram. Editar uma tradução muda só ela, e ela passa a não ser mais atualizada sozinha (aparece o botão **Atualizar**).
+- PDF, Copiar, Baixar e Editar valem para a versão que está na tela. Os arquivos das traduções são `*_ata.pt.*`, `*_ata.en.*` e `*_ata.zh.*`.
+- Para gravar outra reunião não precisa esperar a tradução: ela para na hora e dá para fazer depois, pela própria ata.
+
+### Ouvir e refazer
+
+- Clique no **horário** de uma fala para ouvir a gravação dali. Espaço pausa, Esc fecha.
+- **Refazer** transcreve de novo o áudio guardado, com o glossário e a versão atual do app. Use depois de acrescentar siglas, depois de atualizar o app ou se ele fechou no meio da gravação. Os nomes das pessoas são mantidos; as correções no texto e a ata são substituídas. Até a transcrição nova ficar pronta, nada é mexido.
+
+O áudio de toda reunião, gravado ou enviado, fica em `atas\*_gravacao.wav` (cerca de 115 MB por hora). Apagar a reunião no histórico apaga o áudio.
+
+### Se o microfone cair
+
+Fone desligado, sem bateria ou desconectado: aparece uma faixa vermelha, a gravação segue (com silêncio no lugar do microfone; o som do PC continua) e o app tenta religar a cada 2 s. Se o microfone escolhido sumir, passa a gravar pelo padrão do Windows e diz qual é.
 
 ### Reunião online (Teams, WeChat, Tencent Meeting…)
 
@@ -148,7 +167,7 @@ No microfone, o texto ao vivo é uma prévia. Ao parar, a gravação inteira é 
 
 ### PDF
 
-Botão **PDF** na ata. Também fica salvo em `atas\*_ata.pdf`.
+Botão **PDF** na ata. Também fica salvo em `atas\*_ata.pdf`. **Copiar** leva a ata com títulos e tabela para o Outlook e o Teams, e como texto limpo para o WeChat.
 
 A interface antiga (Tkinter) continua em `app.py` / `run.bat`.
 
@@ -161,7 +180,7 @@ A interface antiga (Tkinter) continua em `app.py` / `run.bat`.
 - **Ata de .txt…**: refaz a ata a partir de uma transcrição salva (ex.: em outro idioma).
 - **Ata em**: idioma da ata (português / English / 中文).
 
-Saída em `atas\` ao lado do exe: `*_transcricao.txt`, `*_ata.md`, `*_ata.json`, `*_gravacao.wav` (modo microfone), `*_faixas.wav` (reunião online) e, na interface web, `*_ata.pdf` e `*_falantes.json`.
+Saída em `atas\` ao lado do exe: `*_transcricao.txt`, `*_ata.md`, `*_ata.json`, `*_gravacao.wav`, `*_faixas.wav` (reunião online) e, na interface web, `*_ata.pdf` e `*_falantes.json`.
 
 ## config.json (criado na 1ª execução, ao lado do exe)
 
@@ -176,6 +195,7 @@ Saída em `atas\` ao lado do exe: `*_transcricao.txt`, `*_ata.md`, `*_ata.json`,
 | `chunk_tokens` | 2500 | tamanho de cada trecho no map-reduce da ata |
 | `final_pass` | `true` | microfone: retranscreve a gravação inteira ao parar |
 | `llm_full_gpu` | `true` | põe o modelo da ata inteiro na placa de vídeo. Sozinho, o Ollama deixa parte no processador em placa de 4 GB. Se não couber, volta ao automático |
+| `ata_versions` | `["português", "English", "中文"]` | idiomas em que a ata é guardada. `[]` desliga a tradução automática |
 | `use_context` | `true` | passa a fala anterior ao Whisper como contexto |
 | `diarization` | `true` | identifica quem fala (interface web) |
 | `diar_similarity` | 0.38 | aparecem falantes demais: diminua; juntou pessoas diferentes: aumente |
@@ -197,7 +217,8 @@ Saída em `atas\` ao lado do exe: `*_transcricao.txt`, `*_ata.md`, `*_ata.json`,
    - **resumo**: as frases mais importantes dos tópicos já conferidos.
 
    Números, dias da semana, períodos, siglas, dono da tarefa e repetição são decididos por código, não pela LLM. O que foi tirado ou reescrito fica no `meeting_assistant.log`. Se uma etapa falhar, usa o modo simples, de uma chamada só.
-6. `dates.py` põe a data nos prazos falados, também por regra.
+6. `translate.py` faz as versões nos outros idiomas a partir da ata pronta.
+7. `dates.py` põe a data nos prazos falados, também por regra.
 
 Na reunião online, `sysaudio.py` lê o som do PC (WASAPI loopback) e mistura com o microfone só para o texto ao vivo. Ao parar, `tracks.py` volta às duas faixas separadas: mede o atraso entre elas, alinha e, a cada instante, deixa só aquela em que a voz está mais direta. Fala que o Whisper entendeu mal é tentada de novo pela outra faixa. Os falantes do microfone e os da chamada são agrupados em separado.
 

@@ -156,6 +156,21 @@ def weekdays(text):
     return out | {_PT_WD[m[1] or m[2]] for m in _PT_ANY.finditer(t)}
 
 
+_ZH_WEEK = {"下": ("{} da semana que vem", "{} of next week"), "本": ("{} desta semana", "{} of this week"), "这": ("{} desta semana", "{} of this week")}
+
+
+def put_weekdays(text, lang):
+    """Troca os dias da semana pelos do idioma `lang` ("na quinta" -> "na 周四"). O modelo pequeno confunde quinta com 周五."""
+    names = [f"周{c}" for c in "一二三四五六日"] if lang == "中文" else DAYS[lang]
+
+    def zh(m):
+        day = names[_ZH_WD[m[2]]]
+        return (m[1] or "") + day if lang == "中文" or not m[1] else f" {_ZH_WEEK[m[1]][lang == 'English'].format(day)} "
+    text = re.sub(r"(?:(下|本|这)个?)?(?:星期|周|礼拜)([一二三四五六日天])", zh, text)
+    text = re.sub(rf"\b({'|'.join(_EN_WD)})s?\b", lambda m: names[_EN_WD[m[1].lower()]], text, flags=re.IGNORECASE)
+    return re.sub(_PT_ANY.pattern, lambda m: names[_PT_WD[(m[1] or m[2]).lower()]], text, flags=re.IGNORECASE)
+
+
 _SPAN = re.compile(rf"\b(?:({_PTN}) (dia|semana|m[eê]s(?:es)?|hora|minuto)s?|({_ENN}) (day|week|month|hour|minute)s?)\b|({_ZHN})个?(天|周|星期|礼拜|月|小时|分钟)")
 _SPAN_UNIT = {**_UNIT, "hora": 3, "hour": 3, "小时": 3, "minuto": 4, "minute": 4, "分钟": 4}
 
@@ -365,6 +380,31 @@ def resolve(text, base, lang="português"):
 
 def strip(text):
     return _NOTE.sub("", text or "")
+
+
+def note_date(text):
+    """(data anotada ao lado do prazo, se tem o dia da semana) ou None."""
+    m = _NOTE.search(text or "")
+    if not m:
+        return None
+    n, y, en = m[0], re.findall(r"\d+", m[0]), re.search(r"([A-Z][a-z]{2}) (\d+), (\d{4})", m[0])
+    if en:
+        d = _date(int(en[3]), [w[:3] for w in MONTHS["English"]].index(en[1]) + 1, int(en[2]))
+    elif "年" in n:
+        d = _date(*map(int, y[:3]))
+    else:
+        d = _date(int(y[2]), int(y[1]), int(y[0]))
+    return d and (d, bool(re.search(r"[A-Za-záà]{3}, |周", n)))
+
+
+def copy_note(src, text, lang):
+    """Põe em `text`, no formato do idioma, a mesma data que está anotada em `src`."""
+    got = note_date(src)
+    if not got:
+        return text
+    note, end = show(got[0], lang, weekday=got[1]), re.search(r"[.。]$", text)
+    body = text[:end.start()] if end else text
+    return (f"{body}（{note}）" if lang == "中文" else f"{body} ({note})") + (end[0] if end else "")
 
 
 def show(d, lang, weekday=False):

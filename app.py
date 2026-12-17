@@ -97,6 +97,7 @@ DEFAULT_CONFIG = {
     "llm_full_gpu": True,  # põe o modelo inteiro na placa de vídeo (se não couber, o Ollama divide com o processador)
     "chunk_tokens": 2500,
     "ata_language": "português",
+    "ata_versions": ["português", "English", "中文"],  # a ata pronta é traduzida para estes também; [] desliga
     "output_dir": "atas",
     "use_context": True,  # passa a fala anterior ao Whisper como contexto
     "final_pass": True,  # microfone: retranscreve a gravação inteira ao parar
@@ -248,6 +249,7 @@ class Transcriber:
             tries = [("cuda", cfg["compute_type_gpu"])]
         else:
             tries = [("cpu", "int8")]
+        free_vram(cfg)
         last = None
         for device, ctype in tries:
             try:
@@ -462,15 +464,34 @@ def split_speech(audio, max_s):
 
 
 # --------------------------------------------------------------------------- Microfone
+def keep_awake(on):
+    """Enquanto houver trabalho, o Windows não suspende nem apaga a tela. Vale para a thread que chamou, até ela terminar."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+
+        # ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED (sem a tela, notebook na bateria suspende do mesmo jeito)
+        if not ctypes.windll.kernel32.SetThreadExecutionState(ctypes.c_uint(0x80000003 if on else 0x80000000)):
+            log.warning("O Windows não aceitou o pedido para não suspender.")
+    except Exception as e:
+        log.warning("Não deu para impedir a suspensão: %s", e)
+
+
 class MicRecorder:
     """Captura do microfone com corte por silêncio (energia adaptativa).
     Cada trecho fechado vai para on_chunk(audio_16k, offset_s); no fim envia None.
     loop: sysaudio.Loopback, para somar o som do PC (reunião online). device None = só o som do PC.
     tracks_path: guarda microfone e PC separados (estéreo), para tracks.clean() juntar direito no fim.
-    on_level(mic, pc): volume de cada um, umas 3 vezes por segundo."""
+    on_level(mic, pc): volume de cada um, umas 3 vezes por segundo.
+    on_alert(msg): problema com o microfone, "" quando passa. Se ele cair, a gravação segue (silêncio no lugar dele, som do
+    PC normal) e ele é religado sozinho."""
+    DEAD_S, MUTE_S, RETRY_S = 1.8, 60.0, 2.0
 
-    def __init__(self, device, on_chunk, cfg, wav_path, loop=None, on_level=None, tracks_path=None):
+    def __init__(self, device, on_chunk, cfg, wav_path, loop=None, on_level=None, tracks_path=None, on_alert=None):
         self.device = device
+        self.on_alert = on_alert or (lambda msg: None)
+        self.name, self.gen, self.last, self.heard = "", 0, 0.0, 0.0
         self.loop, self.on_level, self.mixer, self.tracks_path = loop, on_level, None, tracks_path
         self.on_chunk = on_chunk
         self.max_s = cfg["mic_max_chunk_s"]
@@ -478,25 +499,128 @@ class MicRecorder:
         self.wav_path = wav_path
         self.q = queue.Queue()
         self.stop_ev = threading.Event()
-        self.in_sr = SR
         self.stream = None
         self.thread = None
         self.emitted = 0  # amostras (16 kHz) já enviadas
 
-    def _cb(self, indata, frames, t, status):
+    def _cb(self, gen, sr, indata, frames, status):
+        if gen != self.gen:
+            return  # microfone antigo acordando depois de já termos trocado
         if status:
             log.info("mic status: %s", status)
         # os dois são lidos no mesmo instante: é o relógio do microfone que manda
-        pc = self.loop.read(int(round(frames * SR / self.in_sr))) if self.loop else None
-        self.q.put((indata[:, 0].copy(), pc))
+        pc = self.loop.read(int(round(frames * SR / sr))) if self.loop else None
+        x = indata[:, 0].copy()
+        self.last = time.monotonic()
+        if x.any():
+            self.heard = self.last
+        self.q.put((x, sr, pc))
 
     def _clock(self):
         """Sem microfone: o relógio do PC faz o papel dele."""
         n, t0, sent = SR // 10, time.monotonic(), 0
         while not self.stop_ev.is_set():
             time.sleep(max(0.0, t0 + (sent + 1) * 0.1 - time.monotonic()))
-            self.q.put((np.zeros(n, np.float32), self.loop.read(n)))
+            self.q.put((np.zeros(n, np.float32), SR, self.loop.read(n)))
             sent += 1
+
+    def _open(self, device):
+        """Liga o microfone. 16 kHz direto ou, se o driver não aceitar, a taxa dele."""
+        import sounddevice as sd
+
+        self.gen += 1
+        gen, err = self.gen, None
+        for sr in (SR, None):
+            sr = sr or int(sd.query_devices(device, "input")["default_samplerate"])
+            s = None
+            try:
+                s = sd.InputStream(device=device, channels=1, samplerate=sr, dtype="float32", blocksize=sr // 10,
+                                   callback=lambda x, n, t, status, sr=sr: self._cb(gen, sr, x, n, status))
+                s.start()
+                return s
+            except Exception as e:
+                err = e
+                if s is not None:
+                    s.close()
+        raise err
+
+    def _watch(self):
+        """O microfone caiu (fone desligado, bateria, USB solto)? Nada avisa: só param de chegar blocos."""
+        n, down, sent, tried, job, muted, seen = SR // 10, 0.0, 0, 0.0, None, False, time.monotonic()
+        while not self.stop_ev.wait(0.05):
+            now, before = time.monotonic(), seen
+            seen = now
+            if now - before > 0.5 and not down:
+                continue  # o PC inteiro engasgou, não só o microfone: espera os blocos atrasados
+            if not down:
+                if now - self.last > self.DEAD_S:
+                    log.warning("Microfone caiu: %s", self.name)
+                    self.gen += 1  # o que ainda vier do antigo é ignorado
+                    down, sent, tried, muted = max(self.last, now - 5), 0, 0.0, False
+                    self.on_alert(f"O microfone parou ({self.name}). " + ("O som do PC continua sendo gravado. " if self.loop else "")
+                                  + "Tentando religar…")
+                elif now - self.heard > self.MUTE_S and not muted:
+                    muted = True
+                    self.on_alert("Nenhum som do microfone há 1 minuto. Se alguém falou perto dele, confira o botão de mudo do fone e do Windows.")
+                elif muted and self.heard > now - 1:
+                    muted = False
+                    self.on_alert("")
+                continue
+            if self.last > down + 0.01 and self.last > now - 1:  # voltou
+                log.info("Microfone de volta: %s", self.name)
+                down, self.heard = 0.0, now
+                self.on_alert("" if self.same else f"O microfone escolhido sumiu. Gravando agora por: {self.name}.")
+                continue
+            while down + (sent + 1) * 0.1 <= now:  # segura o relógio da gravação
+                self.q.put((np.zeros(n, np.float32), SR, self.loop.read(n) if self.loop else None))
+                sent += 1
+            if (job is None or not job.is_alive()) and now - tried > self.RETRY_S:
+                # em outra thread: fechar um dispositivo que sumiu pode travar
+                tried, job = now, threading.Thread(target=self._reopen, args=(now - down > 8,), daemon=True)
+                job.start()
+
+    @staticmethod
+    def _close(stream, wait=3):
+        """Fecha sem ficar preso: dispositivo que sumiu pode travar o driver. Devolve False se travou."""
+        def fn():
+            try:
+                stream.abort()
+                stream.close()
+            except Exception:
+                pass
+        t = threading.Thread(target=fn, daemon=True)
+        t.start()
+        t.join(wait)
+        return not t.is_alive()
+
+    def _reopen(self, any_mic):
+        """Religa o microfone escolhido. Se ele sumiu da lista, ou não liga há uns segundos (any_mic), usa outro."""
+        import sounddevice as sd
+
+        try:
+            old, self.stream = self.stream, None
+            if old is not None and not self._close(old):
+                self.stuck = True
+            if not self.stuck:
+                sd._terminate()  # o PortAudio só enxerga dispositivo novo ao reiniciar
+                sd._initialize()
+            devs, default = list_input_devices()
+            pick = [i for i, name in devs if name == self.wanted]
+            if not pick or any_mic:
+                pick += [i for i in [default, *(i for i, _ in devs)] if i in dict(devs) and i not in pick]
+            for i in dict.fromkeys(pick):
+                if self.stop_ev.is_set():
+                    return
+                try:
+                    self.name, self.same = dict(devs)[i], dict(devs)[i] == self.wanted
+                    self.stream = self._open(i)
+                    break
+                except Exception as e:
+                    log.info("Microfone %s não ligou: %s", self.name, e)
+            if self.stop_ev.is_set() and self.stream is not None:
+                self._close(self.stream)
+        except Exception as e:
+            log.info("Microfone ainda não voltou: %s", e)
 
     def start(self):
         import sounddevice as sd
@@ -512,32 +636,23 @@ class MicRecorder:
             self.thread.start()
             return
         try:
-            self.stream = sd.InputStream(
-                device=self.device, channels=1, samplerate=SR, dtype="float32",
-                blocksize=SR // 10, callback=self._cb,
-            )
-            self.in_sr = SR
+            self.name = sd.query_devices(self.device)["name"]
         except Exception:
-            sr = int(sd.query_devices(self.device, "input")["default_samplerate"])
-            self.stream = sd.InputStream(
-                device=self.device, channels=1, samplerate=sr, dtype="float32",
-                blocksize=sr // 10, callback=self._cb,
-            )
-            self.in_sr = sr
-        self.stream.start()
+            self.name = "microfone"
+        self.wanted, self.same, self.stuck = self.name, True, False
+        self.stream = self._open(self.device)
+        self.last = self.heard = time.monotonic() + 3  # folga para o driver ligar
         self.thread = threading.Thread(target=self._loop, daemon=True)
         self.thread.start()
+        threading.Thread(target=self._watch, daemon=True).start()
 
     def stop(self):
         self.stop_ev.set()
         if self.loop:
             self.loop.stop()
-        if self.stream is not None:
-            try:
-                self.stream.stop()
-                self.stream.close()
-            except Exception:
-                pass
+        stream, self.stream = self.stream, None
+        if stream is not None:
+            self._close(stream)
 
     def _loop(self):
         wav = wave.open(self.wav_path, "wb")
@@ -581,10 +696,10 @@ class MicRecorder:
         try:
             while not (self.stop_ev.is_set() and self.q.empty()):
                 try:
-                    block, pc = self.q.get(timeout=0.2)
+                    block, sr, pc = self.q.get(timeout=0.2)
                 except queue.Empty:
                     continue
-                block = to_16k(block, self.in_sr)
+                block = to_16k(block, sr)
                 if not len(block):
                     continue
                 if self.on_level:
@@ -823,6 +938,19 @@ def unload_llm(cfg):
         pass
 
 
+def free_vram(cfg):
+    """O modelo da ata fica uns minutos na placa de vídeo depois de usado. Em 4 GB ele e o Whisper não cabem juntos."""
+    try:
+        if not ollama_request(cfg, "/api/ps", timeout=3).get("models"):
+            return
+        unload_llm(cfg)
+        end = time.monotonic() + 8
+        while ollama_request(cfg, "/api/ps", timeout=3).get("models") and time.monotonic() < end:
+            time.sleep(0.3)
+    except LLMError:
+        pass  # Ollama fechado: nada a liberar
+
+
 def ata_text(ata):
     return " ".join([ata["resumo"], *(t["resumo"] for t in ata["topicos"]), *(a["tarefa"] for a in ata["acoes"]),
                      *ata["decisoes"], *ata["proximos_passos"], *ata["pendencias"]])
@@ -912,13 +1040,28 @@ def drop_repeated_decisions(ata):
     return ata
 
 
-def ollama_request(cfg, path, body=None, timeout=1800):
+def ollama_request(cfg, path, body=None, timeout=1800, stop=None):
+    """stop: função que diz se é para desistir no meio. Fechar a conexão faz o Ollama parar de gerar."""
     url = cfg["ollama_url"].rstrip("/") + path
+    if stop:
+        body = {**body, "stream": True}
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
     try:
         with _NO_PROXY.open(req, timeout=timeout) as r:
-            return json.load(r)
+            if not stop:
+                return json.load(r)
+            text, last = [], {}
+            for ln in r:
+                if stop():
+                    raise InterruptedError
+                last = json.loads(ln)
+                if last.get("error"):
+                    raise LLMError(f"Ollama HTTP 500: {last['error']}")
+                text.append((last.get("message") or {}).get("content") or "")
+            return {**last, "message": {"content": "".join(text)}}
+    except InterruptedError:
+        raise
     except urllib.error.HTTPError as e:
         raise LLMError(f"Ollama HTTP {e.code}: {e.read().decode(errors='ignore')[:300]}")
     except (urllib.error.URLError, OSError) as e:
@@ -928,19 +1071,19 @@ def ollama_request(cfg, path, body=None, timeout=1800):
 _no_full_gpu = 0.0  # até quando não insistir em pôr o modelo inteiro na placa de vídeo
 
 
-def ollama_chat(cfg, body, timeout=1800):
+def ollama_chat(cfg, body, timeout=1800, stop=None):
     """/api/chat com o modelo inteiro na placa de vídeo. Em placa de 4 GB o Ollama, por folga, deixa metade no processador
     e a ata sai ~3x mais devagar, mesmo cabendo. Se não couber, volta para a divisão que ele escolher."""
     global _no_full_gpu
     if cfg.get("llm_full_gpu", True) and time.time() > _no_full_gpu:
         try:
-            return ollama_request(cfg, "/api/chat", {**body, "options": {**body["options"], "num_gpu": 99}}, timeout)
+            return ollama_request(cfg, "/api/chat", {**body, "options": {**body["options"], "num_gpu": 99}}, timeout, stop)
         except LLMError as e:
             if "HTTP 5" not in str(e):
                 raise
             _no_full_gpu = time.time() + 900
             log.warning("Modelo inteiro na placa de vídeo não deu (%s). Usando a divisão do Ollama.", e)
-    return ollama_request(cfg, "/api/chat", body, timeout)
+    return ollama_request(cfg, "/api/chat", body, timeout, stop)
 
 
 def llm_speed(resp):
@@ -1051,23 +1194,26 @@ def ensure_lang(cfg, ata, lang):
     return ata
 
 
-def llm_object(cfg, system, user, schema):
-    """Uma chamada com saída estruturada. Tenta de novo uma vez; LLMError se não vier um objeto."""
+def llm_object(cfg, system, user, schema, example=None, stop=None):
+    """Uma chamada com saída estruturada. Tenta de novo uma vez; LLMError se não vier um objeto.
+    example: (pergunta, resposta) de exemplo, como se já tivesse acontecido."""
+    shot = [{"role": "user", "content": example[0]}, {"role": "assistant", "content": example[1]}] if example else []
     last = None
     for temp in (0, 0.3):
         body = {"model": cfg["llm_model"], "stream": False, "keep_alive": "3m", "format": schema, "think": False,
-                "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+                "messages": [{"role": "system", "content": system}, *shot, {"role": "user", "content": user}],
                 "options": {"temperature": temp, "num_ctx": cfg["num_ctx"], "num_predict": 3000}}
         try:
-            resp = ollama_chat(cfg, body)
+            resp = ollama_chat(cfg, body, stop=stop)
         except LLMError as e:
             if "think" not in str(e).lower():
                 raise
             body.pop("think")
-            resp = ollama_chat(cfg, body)
+            resp = ollama_chat(cfg, body, stop=stop)
         text = (resp.get("message") or {}).get("content") or ""
         if list(schema["properties"]) != ["resposta"]:  # conferência frase a frase: encheria o log
-            log.info("LLM %s done=%s eval=%s prompt=%s %s", "/".join(schema["properties"]), resp.get("done_reason"),
+            what = "/".join(schema["properties"])
+            log.info("LLM %s done=%s eval=%s prompt=%s %s", "tradução" if what.startswith("1") else what, resp.get("done_reason"),
                      resp.get("eval_count"), resp.get("prompt_eval_count"), llm_speed(resp))
         try:
             d = json.loads(text)

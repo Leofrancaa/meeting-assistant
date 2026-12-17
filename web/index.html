@@ -183,6 +183,28 @@ select{width:100%;padding:9px 12px;border:1px solid var(--border-2);border-radiu
 @keyframes pop{0%{transform:scale(.6)}70%{transform:scale(1.12)}}
 .btn .spin{position:static;inset:auto;display:inline-block;flex:none;width:14px;height:14px;border-color:transparent;border-top-color:currentColor;border-right-color:currentColor;border-width:2px}
 
+/* problema durante a gravação: fica até passar */
+.alert-bar{display:flex;align-items:center;gap:10px;padding:11px 24px;background:var(--rec-soft);color:var(--rec);font-weight:600;border-bottom:1px solid var(--rec)}
+.alert-bar svg{animation:ask2 1.2s ease-in-out infinite}
+@keyframes ask2{50%{opacity:.35}}
+/* ouvir a gravação */
+.ln .ts{border:0;background:none;padding:0;text-align:left;cursor:default;position:relative}
+.tr.aud .ln .ts{cursor:pointer}
+.tr.aud .ln .ts:hover,.tr.aud .ln .ts:focus-visible{color:var(--accent);text-decoration:underline}
+.ln.cur{background:var(--accent-soft);border-left-color:var(--accent)}
+.ln.cur .ts{color:var(--accent);font-weight:700}
+.tape{display:flex;align-items:center;gap:8px;padding:9px 14px;border-top:1px solid var(--border);background:var(--panel-2);font:12px var(--mono);color:var(--muted)}
+.tape input{flex:1;min-width:60px;accent-color:var(--accent)}
+.tape button{border:0;background:none;border-radius:7px;min-width:30px;height:28px;padding:0 6px;cursor:pointer;color:var(--text);font:600 12px var(--font)}
+.tape button:hover{background:var(--border)}
+.tape .pp{background:var(--accent);color:var(--on-accent)}
+.tape .pp:hover{background:var(--accent-2)}
+/* versão da ata em outro idioma */
+.seg button.has::after{content:"";display:inline-block;width:5px;height:5px;border-radius:50%;background:var(--ok);margin-left:5px;vertical-align:middle}
+.ata-note{display:flex;align-items:center;gap:10px;padding:9px 16px;background:var(--accent-soft);color:var(--accent-2);font-size:13px;border-bottom:1px solid var(--border)}
+.ata-note .spin{position:static;inset:auto;display:inline-block;flex:none;width:14px;height:14px;border-width:2px}
+.ata-note .btn{margin-left:auto;flex:none}
+
 /* ata sendo gerada */
 .gen{width:min(440px,100%);text-align:center}
 .gen-ring{position:relative;width:56px;height:56px;border-radius:50%;background:var(--accent-soft);color:var(--accent);display:grid;place-items:center;margin:0 auto 14px}
@@ -389,13 +411,15 @@ dialog textarea:focus{border-color:var(--accent)}
       <div class="top-actions">
         <div class="seg-wrap">Ata em <div class="seg" id="langSeg"></div></div>
         <div id="ataActions" class="hidden" style="display:flex;gap:8px">
-          <button class="btn sm" id="regenBtn" title="Gera a ata de novo no idioma selecionado"><svg class="i"><use href="#i-redo"/></svg><span id="regenTxt">Regerar ata</span></button>
+          <button class="btn sm" id="regenBtn" title="Gera a ata de novo a partir da transcrição, no idioma selecionado, e traduz para os outros"><svg class="i"><use href="#i-redo"/></svg><span id="regenTxt">Regerar ata</span></button>
           <button class="btn sm primary" id="pdfBtn"><svg class="i"><use href="#i-down"/></svg>PDF</button>
           <button class="btn sm" id="copyBtn"><svg class="i"><use href="#i-copy"/></svg>Copiar</button>
           <div class="menu"><button class="btn sm" id="dlBtn"><svg class="i"><use href="#i-down"/></svg>Baixar</button><div class="menu-pop hidden" id="dlPop"></div></div>
         </div>
       </div>
     </header>
+
+    <div class="alert-bar hidden" id="alertBar" role="alert"><svg class="i"><use href="#i-alert"/></svg><span id="alertTxt"></span></div>
 
     <!-- início -->
     <section class="start" id="startView">
@@ -476,15 +500,24 @@ dialog textarea:focus{border-color:var(--accent)}
             <span class="spacer"></span>
             <div class="lf" id="langFilter"></div>
             <input class="filter" id="trFilter" placeholder="Filtrar…">
+            <button class="btn sm hidden" id="redoBtn" title="Transcreve de novo a gravação guardada, com o glossário e a versão atual do app"><svg class="i" style="width:14px;height:14px"><use href="#i-redo"/></svg>Refazer</button>
           </div>
           <div class="spk-box hidden" id="spkBox"></div>
           <div class="tr" id="tr"></div>
           <button class="btn sm jump hidden" id="jumpBtn">↓ Acompanhar ao vivo</button>
+          <div class="tape hidden" id="tape">
+            <button class="pp" id="tpPlay" title="Tocar ou pausar (espaço)" aria-label="Tocar ou pausar">▶</button>
+            <button id="tpBack" title="Voltar 5 segundos" aria-label="Voltar 5 segundos">−5s</button>
+            <span id="tpNow">00:00</span><input type="range" id="tpBar" min="0" max="1" step="0.1" value="0" aria-label="Posição na gravação"><span id="tpDur">00:00</span>
+            <button id="tpRate" title="Velocidade">1×</button>
+            <button id="tpClose" title="Fechar (Esc)" aria-label="Fechar">✕</button>
+          </div>
         </div>
         <div class="pane">
           <div class="pane-h"><h3 id="ataH">Ata</h3><span class="tag hidden" id="ataEdited" title="Regerar apaga o que foi editado à mão">editada</span><span class="spacer"></span><span class="count" id="ataLang"></span>
             <button class="btn sm hidden" id="edBtn"><svg class="i" style="width:14px;height:14px"><use href="#i-pen"/></svg>Editar</button>
             <button class="btn sm hidden" id="edCancel">Cancelar</button><button class="btn sm primary hidden" id="edSave">Salvar ata</button></div>
+          <div class="ata-note hidden" id="ataNote"></div>
           <div class="ata" id="ata"></div>
         </div>
       </div>
@@ -497,6 +530,12 @@ dialog textarea:focus{border-color:var(--accent)}
   <textarea id="glossTxt" spellcheck="false"></textarea>
   <p style="margin:10px 0 0"><code>MES (sistema de execução da manufatura)</code> explica a sigla para a ata.<br><code>Mech-Mind = mequimaind, mec mind</code> corrige o que o Whisper costuma escrever errado.</p>
   <div class="dlg-f"><span class="small muted" id="glossInfo"></span><span class="spacer"></span><button class="btn" data-close>Cancelar</button><button class="btn primary" id="glossSave">Salvar</button></div>
+</dialog>
+<dialog id="redoDlg">
+  <h3>Refazer a transcrição?</h3>
+  <p>O áudio guardado é transcrito de novo, com o glossário e a versão atual do app. Os nomes das pessoas são mantidos.</p>
+  <p>As correções que você fez no texto e a ata atual são substituídas.</p>
+  <div class="dlg-f"><span class="spacer"></span><button class="btn" data-close autofocus>Cancelar</button><button class="btn primary" id="redoOk">Refazer</button></div>
 </dialog>
 <dialog id="delDlg">
   <h3>Apagar esta reunião?</h3>
@@ -533,11 +572,11 @@ const L = {
 const PHASES = {
   starting:["Iniciando",""], decoding:["Lendo áudio",""], loading:["Carregando modelo",""],
   transcribing:["Transcrevendo",""], refining:["Revisando",""], speakers:["Identificando falantes",""], review:["Confira quem falou","warn"], recording:["Gravando","rec"], stopping:["Finalizando","rec"],
-  loaded:["Transcrição carregada",""], ata:["Gerando ata",""], done:["Concluído","ok"],
+  loaded:["Transcrição carregada",""], ata:["Gerando ata",""], translate:["Traduzindo a ata",""], done:["Concluído","ok"],
   error:["Erro","err"], cancelled:["Cancelado","idle"], empty:["Sem fala","idle"], idle:["Parado","idle"],
   uploading:["Enviando arquivo",""], hist:["Salva","ok"], "hist-noata":["Sem ata","idle"],
 };
-const BUSY = new Set(["starting","decoding","loading","transcribing","recording","stopping","refining","speakers","loaded","ata","uploading"]);
+const BUSY = new Set(["starting","decoding","loading","transcribing","recording","stopping","refining","speakers","loaded","ata","translate","uploading"]);
 const TR_PHASES = new Set(["starting","decoding","loading","transcribing","recording","stopping","refining","speakers","loaded","uploading"]);
 
 let info = null, live = null, hist = [], view = {mode:"start"}, timerId = null;
@@ -613,7 +652,7 @@ function renderMode() {
   }
   if (!online && none) none.remove();
   $("#recTxt").textContent = online ? "Gravar reunião online" : "Começar a gravar";
-  $("#recBtn").disabled = isBusy() || (!online && !info?.mics.length);
+  $("#recBtn").disabled = (isBusy() && live.phase !== "translate") || (!online && !info?.mics.length);
 }
 $("#modeSeg").addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return; recMode = b.dataset.m; store.set("ma.mode", recMode); renderMode() });
 $("#sysSel").addEventListener("change", e => store.set("ma.sys", e.target.value));
@@ -621,10 +660,13 @@ $("#sysSel").addEventListener("change", e => store.set("ma.sys", e.target.value)
 function renderLangSeg() {
   $("#langSeg").innerHTML = (info?.languages || Object.keys(L)).map(l =>
     `<button data-l="${esc(l)}" class="${l === lang ? "on" : ""}">${LANG_SHORT[l] || esc(l)}</button>`).join("");
+  markLangs();
 }
 $("#langSeg").addEventListener("click", e => {
   const b = e.target.closest("button"); if (!b) return;
-  lang = b.dataset.l; store.set("ma.lang", lang); renderLangSeg(); updateRegenLabel();
+  if (editing && !leaveEdit()) return;
+  lang = b.dataset.l; store.set("ma.lang", lang); renderLangSeg();
+  if (view.mode !== "start") showAta();
 });
 
 async function loadHistory() {
@@ -686,7 +728,9 @@ function showStart() {
   $("#subtitle").textContent = "Grave, envie um áudio ou uma transcrição";
   $("#ataActions").classList.add("hidden");
   $("#busyNote").classList.toggle("hidden", !isBusy());
+  stopTape(); markLangs();
   renderHistory();
+  syncBusy();
 }
 function showWork() { $("#startView").classList.add("hidden"); $("#workView").classList.remove("hidden") }
 
@@ -696,21 +740,25 @@ function showLive() {
   showWork(); renderLive(); renderHistory();
 }
 
-async function openHist(id) {
+async function openHist(id, fresh) {
   if (isBusy() && live.id === id) return showLive();  // ainda em andamento: a tela ao vivo mostra o progresso e recebe a ata
   if (!leaveEdit()) return;
   let m;
   try { m = await req("/api/meetings/" + encodeURIComponent(id)) } catch (e) { return toast(e.message, true) }
+  if (tape.id !== id) stopTape();
   view = {mode:"hist", id, data:m};
+  audioOf[id] = m.files.includes("gravacao.wav");
   showWork();
   const a = m.ata;
   $("#title").textContent = a?.titulo || id;
   $("#subtitle").textContent = a?.meta ? metaLine(a.meta).join(" · ") : id;
-  setProgress(a ? "hist" : "hist-noata", a ? "Reunião salva" : "A transcrição está salva, mas ainda não tem ata.", null);
+  setProgress(a ? (fresh ? "done" : "hist") : "hist-noata", a ? (fresh ? "Ata pronta. Arquivos salvos na pasta das atas." : "Reunião salva") : "A transcrição está salva, mas ainda não tem ata.", null);
+  const top = fresh ? $("#tr").scrollTop : 0;
   renderTranscript(m.lines, false);
+  $("#tr").scrollTop = top;
   renderSpeakers(id, m.speakers);
-  renderAta(a, a ? null : "noata");
   setActions(id, m.files, !!a);
+  if (a) showAta(); else renderAta(null, "noata");
   renderHistory();
   syncBusy();
 }
@@ -722,11 +770,12 @@ function onEvent(ev) {
   switch (ev.type) {
     case "snapshot":
       live = ev.state;
+      setAlert(live.alert || "");
       if (isBusy() && view.mode === "start" && !$("#startView").dataset.touched) showLive();
       else if (view.mode === "live") renderLive();
       break;
     case "reset":
-      live = Object.assign({phase:"starting", status:"", progress:null, lines:[], speakers:[], ata:null, md:null, id:null}, ev.job);
+      live = Object.assign({phase:"starting", status:"", progress:null, lines:[], speakers:[], ata:null, md:null, versions:{}, id:null}, ev.job);
       if (!ev.job?.kind) { live = null; if (view.mode === "live") showStart(); loadHistory(); break }  // reunião apagada, não um job novo
       if (view.mode !== "hist") showLive();
       break;
@@ -738,9 +787,11 @@ function onEvent(ev) {
       if (!live) return;
       if (live.phase !== ev.phase) live.phase_at = new Date().toISOString();
       live.phase = ev.phase; Object.assign(live, ev.extra || {});
-      if (view.mode === "live") { renderProgressLive(); renderHeaderLive(); labelSave(); if (!live.ata) renderAta(null, ataPlaceholder()) }
-      if (ev.phase === "error") toast(ev.extra?.error || "Erro no processamento.", true);
-      if (["done","error","cancelled","empty","review"].includes(ev.phase)) { loadHistory(); if (ev.phase === "review") { $("#tr").scrollTop = 0; toast("Transcrição pronta. Confira quem falou.") } if (ev.phase === "done") toast("Ata pronta.") }
+      if (view.mode === "live") { renderProgressLive(); renderHeaderLive(); labelSave(); if (!live.lines.length) renderTranscript([], true); if (!live.ata) renderAta(null, ataPlaceholder()) }
+      if (ev.phase === "error") { toast(ev.extra?.error || "Erro no processamento.", true); notify("Deu erro", ev.extra?.error || "Veja a tela do Meeting Assistant.") }
+      if (["done","error","cancelled","empty","review"].includes(ev.phase)) loadHistory();
+      if (ev.phase === "review") { $("#tr").scrollTop = 0; toast("Transcrição pronta. Confira quem falou."); notify("Transcrição pronta", "Confira quem falou para gerar a ata.") }
+      if (ev.phase === "done" && view.mode === "live" && live.id && !namesDirty() && !$("#tr textarea")) openHist(live.id, true);
       if (ev.phase === "recording" || ev.phase === "transcribing") loadHistory();
       break;
     case "queued":
@@ -762,11 +813,21 @@ function onEvent(ev) {
       }
       return;
     case "warn":
-      toast(ev.msg, true);
+    case "note":
+      toast(ev.msg, ev.type === "warn");
+      break;
+    case "alert":
+      if (live) live.alert = ev.msg;
+      setAlert(ev.msg);
+      break;
+    case "version":
+      if (!live) return; (live.versions ||= {})[ev.lang] = ev.version;
+      if (view.mode === "live") showAta();
       break;
     case "ata":
-      if (!live) return; live.ata = ev.ata; live.md = ev.md; live.id = ev.id;
-      if (view.mode === "live") { renderAta(ev.ata); renderHeaderLive(); }
+      if (!live) return; live.ata = ev.ata; live.md = ev.md; live.id = ev.id; live.versions = {};
+      if (view.mode === "live") { renderHeaderLive(); showAta() }
+      if (live.kind !== "translate") { toast("Ata pronta."); notify("Ata pronta", ev.ata?.titulo || "") }
       break;
   }
   renderLiveItem();
@@ -778,13 +839,19 @@ function onEvent(ev) {
 /* enquanto algo roda, os botões que começariam outro processamento ficam desligados e dizem por quê */
 function syncBusy() {
   const busy = isBusy(), what = busy ? (PHASES[live.phase]?.[0] || "Processando") : "";
-  $("#busyTxt").textContent = `${what}… Aguarde terminar para começar outra reunião.`;
-  for (const b of [$("#regenBtn"), $("#genBtn")]) {
+  $("#busyTxt").textContent = live?.phase === "translate" ? "Traduzindo a última ata. Pode começar outra reunião: a tradução para e fica para depois."
+    : `${what}… Aguarde terminar para começar outra reunião.`;
+  const here = busy && (view.mode === "live" || live.id === view.id);
+  for (const b of [$("#regenBtn"), $("#genBtn"), $("#redoBtn"), $("#trBtn"), here ? $("#edBtn") : null]) {
     if (!b) continue;
     b.dataset.tip ??= b.title;
     b.disabled = busy;
-    b.title = busy ? `Espere terminar: ${what.toLowerCase()} em outra reunião.` : b.dataset.tip;
+    b.title = busy ? `Espere terminar: ${what.toLowerCase()}${here ? "" : " em outra reunião"}.` : b.dataset.tip;
   }
+  if (!here) $("#edBtn").disabled = false;
+  $("#redoBtn").classList.toggle("hidden", view.mode !== "hist" || !audioOf[view.id]);
+  $("#tr").classList.toggle("aud", hasAudio());
+  document.title = (busy ? (live.phase === "recording" ? "● Gravando" : "⏳ " + what) + " · " : "") + "Meeting Assistant";
   if (info) renderMode();
   labelSave();
 }
@@ -795,7 +862,7 @@ function renderLive() {
   renderProgressLive();
   renderTranscript(live.lines, true);
   renderSpeakers(live.id, live.speakers);
-  renderAta(live.ata, live.ata ? null : ataPlaceholder());
+  if (live.ata) showAta(); else renderAta(null, ataPlaceholder());
 }
 function renderHeaderLive() {
   const a = live.ata;
@@ -837,7 +904,7 @@ function setProgress(phase, status, progress) {
   else if (progress == null) { bar.classList.add("ind"); fill.style.width = "" }
   else fill.style.width = Math.max(2, progress * 100) + "%";
 
-  const st = phase === "speakers" || phase === "review" ? 1 : TR_PHASES.has(phase) ? 0 : phase === "ata" ? 2 : ["done","hist"].includes(phase) ? 4 : phase === "hist-noata" ? 2 : -1;
+  const st = phase === "speakers" || phase === "review" ? 1 : TR_PHASES.has(phase) ? 0 : phase === "ata" ? 2 : phase === "translate" ? 3 : ["done","hist"].includes(phase) ? 4 : phase === "hist-noata" ? 2 : -1;
   $("#steps").classList.toggle("hidden", st < 0 && !["error"].includes(phase));
   const rec = phase === "recording" || phase === "stopping";
   document.querySelectorAll("#steps li").forEach((li, i) => {
@@ -853,9 +920,9 @@ function setProgress(phase, status, progress) {
 
   const isLive = view.mode === "live";
   $("#stopBtn").classList.toggle("hidden", !(isLive && phase === "recording"));
-  const skip = ["refining","speakers"].includes(phase);
-  $("#cancelBtn").classList.toggle("hidden", !(isLive && (skip || (live?.kind === "file" && ["decoding","transcribing"].includes(phase)))));
-  $("#cancelBtn").textContent = skip ? "Pular etapa" : "Cancelar";
+  const redo = live?.kind === "redo" && phase === "refining", skip = ["refining","speakers","translate"].includes(phase) && !redo;
+  $("#cancelBtn").classList.toggle("hidden", !(isLive && (skip || redo || (live?.kind === "file" && ["decoding","transcribing"].includes(phase)))));
+  $("#cancelBtn").textContent = phase === "translate" ? "Pular traduções" : skip ? "Pular etapa" : "Cancelar";
   $("#levels").classList.toggle("hidden", !(isLive && phase === "recording"));
   $("#lvPcBox").classList.toggle("hidden", !live?.online);
   const timing = isLive && (phase === "recording" || phase === "stopping") && live?.rec_started;
@@ -875,6 +942,7 @@ function stepNote(phase, status, progress) {
   if (phase === "hist-noata") return "não gerada";
   if (phase === "recording") return "gravando";
   if (phase === "ata") return GEN[genStage(status).i][1];
+  if (phase === "translate") return (/ingl/.test(status) ? "traduzindo para EN" : /chin/.test(status) ? "traduzindo para 中文" : "traduzindo") + (progress > 0 ? ` · ${Math.round(progress * 100)}%` : "");
   if (/chin[eê]s/i.test(status)) return "revisando o chinês";
   if (/idioma/i.test(status)) return "conferindo idiomas";
   const what = PHASES[phase]?.[0].toLowerCase() || "processando";
@@ -928,7 +996,7 @@ function lineEl(raw, fresh, i) {
   const [ts, lg, who, tx] = m ? [m[1].replace(/^00:/, ""), m[2], m[3] || "", m[4]] : ["", "", "", raw];
   const key = ["pt","en","zh"].includes(lg) ? lg : "other";
   div.dataset.lang = key; div.dataset.text = (who + " " + tx).toLowerCase();
-  div.innerHTML = `<span class="ts">${esc(ts)}</span><span class="lang ${key}">${esc(lg || "—")}</span><span>${who ? `<button class="spk" data-i="${i ?? ""}" title="Trocar a pessoa desta fala" style="color:${colorOf(who)}">${esc(who)}</button>` : ""}<span class="tx">${esc(tx)}</span></span>${i == null ? "" : `<button class="pen" data-i="${i}" title="Corrigir esta fala" aria-label="Corrigir esta fala">${icon("i-pen")}</button>`}`;
+  div.innerHTML = `${i == null ? `<span class="ts">${esc(ts)}</span>` : `<button class="ts" data-t="${m ? m[1].split(":").reduce((a, x) => a * 60 + +x, 0) : 0}" title="Ouvir daqui">${esc(ts)}</button>`}<span class="lang ${key}">${esc(lg || "—")}</span><span>${who ? `<button class="spk" data-i="${i ?? ""}" title="Trocar a pessoa desta fala" style="color:${colorOf(who)}">${esc(who)}</button>` : ""}<span class="tx">${esc(tx)}</span></span>${i == null ? "" : `<button class="pen" data-i="${i}" title="Corrigir esta fala" aria-label="Corrigir esta fala">${icon("i-pen")}</button>`}`;
   applyFilter(div);
   return div;
 }
@@ -1045,7 +1113,7 @@ const colorIdx = new Map();  // ordem de aparição: pessoas da mesma reunião n
 function colorOf(name) { if (!colorIdx.has(name)) colorIdx.set(name, colorIdx.size); return COLORS[colorIdx.get(name) % COLORS.length] }
 function renderAta(a, placeholder) {
   const el = $("#ata");
-  $("#ataLang").textContent = a?.meta?.idioma ? LANG_SHORT[a.meta.idioma] || a.meta.idioma : "";
+  $("#ataLang").textContent = a?.meta?.idioma ? (LANG_SHORT[a.meta.idioma] || a.meta.idioma) + (a.meta.traduzida_de ? " · tradução" : "") : "";
   $("#ataH").textContent = "Ata";
   $("#ataEdited").classList.toggle("hidden", !a?.meta?.editada);
   $("#edBtn").classList.toggle("hidden", !a); $("#edSave").classList.add("hidden"); $("#edCancel").classList.add("hidden");
@@ -1066,6 +1134,7 @@ function renderAta(a, placeholder) {
     const btn = placeholder === "noata" ? `<div style="margin-top:14px"><button class="btn primary" id="genBtn">${icon("i-redo")}Gerar ata</button></div>` : "";
     el.innerHTML = `<div class="empty-state" style="height:100%"><div><div class="ic">${icon("i-doc")}</div><b>${esc(ph[0])}</b>${esc(ph[1])}${btn}</div></div>`;
     $("#genBtn")?.addEventListener("click", regen);
+    $("#ataNote").classList.add("hidden"); shown = null;
     syncBusy();
     return;
   }
@@ -1100,7 +1169,8 @@ const ED = {
 $("#edBtn").addEventListener("click", async () => {
   const id = current.id; if (!id) return;
   if (view.mode !== "hist" || view.id !== id) await openHist(id);
-  const a = view.data?.ata; if (!a || view.id !== id) return;
+  const a = shown?.ata; if (!a || view.id !== id) return;
+  const part = !!a.meta?.traduzida_de;  // tradução: muda só ela; a data é da principal
   const T = L[a.meta?.idioma] || L["português"], none = [T.nd, T.ni, L["português"].nd, L["português"].ni];
   const clean = v => none.includes((v || "").toLowerCase()) ? "" : v;
   const m = (a.meta?.data || "").match(/^(\d\d)\/(\d\d)\/(\d{4}) (\d\d:\d\d)/);
@@ -1108,7 +1178,8 @@ $("#edBtn").addEventListener("click", async () => {
   $("#edWho").innerHTML = (a.meta?.participantes || []).map(n => `<option value="${esc(n)}">`).join("");
   $("#ata").innerHTML = `<div class="ed" id="ed">
     <label class="f"><span>Título</span><textarea class="t-big" id="edTit" rows="1">${esc(a.titulo)}</textarea></label>
-    <div class="f"><label for="edWhen">Data da reunião</label><input type="datetime-local" id="edWhen" value="${m ? `${m[3]}-${m[2]}-${m[1]}T${m[4]}` : ""}"><small>Os prazos como “até sexta” são contados a partir daqui.</small></div>
+    ${part ? `<div class="f"><small>Você está corrigindo só a versão em ${LNAME[shown.lang]}. Para mudar as três, edite a versão em ${LNAME[a.meta.traduzida_de]}.</small></div>` : ""}
+    <div class="f${part ? " hidden" : ""}"><label for="edWhen">Data da reunião</label><input type="datetime-local" id="edWhen" value="${m ? `${m[3]}-${m[2]}-${m[1]}T${m[4]}` : ""}"><small>Os prazos como “até sexta” são contados a partir daqui.</small></div>
     <label class="f"><span>${esc(T.resumo)}</span><textarea id="edRes" rows="3">${esc(a.resumo)}</textarea></label>
     ${list("acoes", T.acoes, "Ação", (a.acoes || []).map(x => ED.acoes({...x, responsavel: clean(x.responsavel), prazo: clean(x.prazo)})).join(""),
            `<div class="row act cols"><span>${esc(T.resp)}</span><span>${esc(T.tarefa)}</span><span>${esc(T.prazo)}</span></div>`)}
@@ -1117,7 +1188,8 @@ $("#edBtn").addEventListener("click", async () => {
     ${list("proximos_passos", T.prox, "Próximo passo", (a.proximos_passos || []).map(ED.item).join(""))}
     ${list("pendencias", T.pend, "Pendência", (a.pendencias || []).map(ED.item).join(""))}
   </div>`;
-  editing = {id, dirty:false};
+  editing = {id, dirty:false, version: part ? shown.lang : null};
+  $("#ataNote").classList.add("hidden");
   $("#ataH").textContent = "Editando a ata"; $("#ataEdited").classList.add("hidden"); $("#ataLang").textContent = "";
   $("#edBtn").classList.add("hidden"); $("#edSave").classList.remove("hidden"); $("#edCancel").classList.remove("hidden");
   document.querySelectorAll("#ed textarea").forEach(fit);
@@ -1145,63 +1217,197 @@ const saveAta = async () => {
   if (rows("acoes").map(obj).some(x => !x.tarefa && (x.responsavel || x.prazo))) return toast("Há uma ação sem a tarefa escrita.", true);
   $("#edSave").disabled = true;
   try {
-    await post(`/api/meetings/${encodeURIComponent(id)}/ata`, {ata, data: $("#edWhen").value || null});
-    editing = null; toast("Ata salva. O PDF e o Markdown já saem com as mudanças.");
-    await openHist(id); loadHistory();
+    const r = await post(`/api/meetings/${encodeURIComponent(id)}/ata`, {ata, data: $("#edWhen").value || null, version: editing.version});
+    editing = null; toast(r.translating ? "Ata salva. Atualizando as outras línguas…" : "Ata salva. O PDF e o Markdown já saem com as mudanças.");
+    if (r.translating) showLive(); else await openHist(id);
+    loadHistory();
   } catch (err) { toast(err.message, true) }
   finally { $("#edSave").disabled = false }
 };
 $("#edSave").addEventListener("click", saveAta);
-$("#edCancel").addEventListener("click", () => { if (leaveEdit()) renderAta(view.data?.ata) });
+$("#edCancel").addEventListener("click", () => { if (leaveEdit()) showAta() });
 addEventListener("keydown", e => { if (editing && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); saveAta() } });
 
 /* ------------------------------------------------------------------ ações da ata */
-const FILE_LABEL = {"ata.pdf":"Ata (PDF)","ata.md":"Ata (Markdown)","ata.json":"Ata (JSON)","transcricao.txt":"Transcrição (.txt)","gravacao.wav":"Gravação (.wav)"};
+const FILE_LABEL = {"md":"Ata (Markdown)","json":"Ata (JSON)","transcricao.txt":"Transcrição (.txt)","gravacao.wav":"Gravação (.wav)"};
 let current = {id:null, hasAta:false};
 function setActions(id, files, hasAta) {
-  current = {id, hasAta};
+  current = {id, hasAta, files};
   $("#ataActions").classList.remove("hidden");
   $("#copyBtn").classList.toggle("hidden", !hasAta);
   $("#pdfBtn").classList.toggle("hidden", !hasAta);
   $("#regenBtn").classList.toggle("hidden", !hasAta);
-  $("#dlPop").innerHTML = ["ata.md","ata.json","transcricao.txt","gravacao.wav"].filter(f => files.includes(f)).map(f =>
-    `<a href="/api/files/${encodeURIComponent(id)}/${f}" download>${icon("i-down")}${FILE_LABEL[f]}<small>.${f.split(".").pop()}</small></a>`).join("");
-  updateRegenLabel();
+  fillMenu();
 }
-function updateRegenLabel() { $("#regenTxt").textContent = "Regerar em " + (LANG_SHORT[lang] || lang || "") }
+function fillMenu() {
+  const p = shown?.prefix || "ata";
+  $("#dlPop").innerHTML = [`${p}.md`, `${p}.json`, "transcricao.txt", "gravacao.wav"].filter(f => current.files?.includes(f)).map(f =>
+    `<a href="/api/files/${encodeURIComponent(current.id)}/${f}" download>${icon("i-down")}${FILE_LABEL[f] || FILE_LABEL[f.split(".").pop()]}<small>.${f.split(".").pop()}</small></a>`).join("");
+}
+
+/* ------------------------------------------------------------------ a mesma ata nos três idiomas */
+const LNAME = {"português":"português", "English":"inglês", "中文":"chinês"};
+let shown = null;  // a versão que está na tela: {lang, ata, md, prefix, stale}
+function versions() {
+  const main = view.mode === "hist" ? view.data?.ata : view.mode === "live" ? live?.ata : null;
+  if (!main) return {all:{}};
+  const ml = main.meta?.idioma || "português";
+  return {main, ml, all: view.mode === "hist" ? view.data.versions || {} : {...live.versions, [ml]:{ata:main, md:live.md, prefix:"ata", stale:false}}};
+}
+function showAta() {
+  const {main, ml, all} = versions();
+  markLangs();
+  if (!main || editing) return;
+  const l = all[lang] ? lang : ml;
+  shown = {lang:l, ...all[l]};
+  renderAta(shown.ata);
+  $("#title").textContent = shown.ata.titulo || $("#title").textContent;
+  fillMenu();
+  const here = isBusy() && live.phase === "translate" && view.mode === "live", n = $("#ataNote");
+  const edited = shown.ata.meta?.editada;
+  n.innerHTML = l !== lang
+    ? (here ? `<span class="spin"></span>A versão em ${LNAME[lang]} está sendo feita. Esta é a versão em ${LNAME[l]}.`
+            : `Esta ata ainda não existe em ${LNAME[lang]}. Esta é a versão em ${LNAME[l]}.<button class="btn sm" id="trBtn">Traduzir para ${LNAME[lang]}</button>`)
+    : shown.stale && !(here && !edited) ? `A versão em ${LNAME[ml]} mudou depois desta tradução.<button class="btn sm" id="trBtn">Atualizar</button>` : "";
+  n.classList.toggle("hidden", !n.innerHTML);
+  $("#trBtn")?.addEventListener("click", async () => {
+    if (edited && l === lang && !confirm("Esta tradução foi corrigida à mão. Atualizar apaga essas correções. Continuar?")) return;
+    const prev = view; view = {mode:"live"};
+    try { await post("/api/jobs/translate", {id: current.id, lang, force: l === lang}) } catch (e) { view = prev; toast(e.message, true) }
+  });
+  syncBusy();
+}
+/* bolinha verde nos idiomas em que a ata aberta já existe */
+function markLangs() {
+  const {all} = versions(), n = Object.keys(all).length;
+  document.querySelectorAll("#langSeg button").forEach(b => b.classList.toggle("has", n > 1 && !!all[b.dataset.l]));
+}
 $("#dlBtn").addEventListener("click", e => { e.stopPropagation(); $("#dlPop").classList.toggle("hidden") });
 document.addEventListener("click", () => $("#dlPop").classList.add("hidden"));
 $("#copyBtn").addEventListener("click", async () => {
-  const md = view.mode === "live" ? live?.md : view.data?.md;
-  if (!md) return;
-  try { await navigator.clipboard.writeText(md); toast("Ata copiada em Markdown.") }
-  catch { toast("Não foi possível copiar.", true) }
+  if (!shown) return;
+  const html = ataHtml(shown.ata), text = ataText(shown.ata);
+  try {
+    await navigator.clipboard.write([new ClipboardItem({"text/html": new Blob([html], {type:"text/html"}), "text/plain": new Blob([text], {type:"text/plain"})})]);
+    toast("Ata copiada. Cole no e-mail, no Teams ou no WeChat.");
+  } catch {
+    try { await navigator.clipboard.writeText(text); toast("Ata copiada, sem formatação.") } catch { toast("Não foi possível copiar.", true) }
+  }
 });
+/* Estilo em cada elemento: Outlook e Teams ignoram <style>. */
+function ataHtml(a) {
+  const T = L[a.meta?.idioma] || L["português"], F = "font-family:Segoe UI,Arial,sans-serif;";
+  const h = t => `<h3 style="${F}font-size:15px;margin:18px 0 6px;color:#3730a3">${esc(t)}</h3>`, p = t => `<p style="${F}font-size:14px;margin:0 0 8px">${esc(t)}</p>`;
+  const ul = x => `<ul style="${F}font-size:14px;margin:0 0 8px;padding-left:22px">${x.map(t => `<li style="margin:0 0 4px">${esc(t)}</li>`).join("")}</ul>`;
+  const cell = (t, k = "td") => `<${k} style="${F}font-size:13.5px;border:1px solid #c7cbd4;padding:6px 9px;text-align:left;vertical-align:top${k === "th" ? ";background:#eef0ff" : ""}">${esc(t)}</${k}>`;
+  let o = `<h2 style="${F}font-size:19px;margin:0 0 4px">${esc(a.titulo)}</h2>` + `<p style="${F}font-size:12.5px;color:#6b7280;margin:0 0 8px">${esc([...metaLine(a.meta), (a.meta.participantes || []).join(", ")].filter(Boolean).join(" · "))}</p>`;
+  if (a.resumo) o += h(T.resumo) + p(a.resumo);
+  if (a.acoes?.length) o += h(T.acoes) + `<table cellspacing="0" style="border-collapse:collapse;margin:0 0 8px"><tr>${[T.resp, T.tarefa, T.prazo].map(t => cell(t, "th")).join("")}</tr>${a.acoes.map(x => `<tr>${cell(x.responsavel || T.nd)}${cell(x.tarefa)}${cell(x.prazo || T.nd)}</tr>`).join("")}</table>`;
+  if (a.decisoes?.length) o += h(T.decisoes) + ul(a.decisoes);
+  if (a.topicos?.length) o += h(T.topicos) + a.topicos.map(t => `<p style="${F}font-size:14px;margin:0 0 8px"><b>${esc(t.titulo)}</b><br>${esc(t.resumo)}</p>`).join("");
+  if (a.proximos_passos?.length) o += h(T.prox) + ul(a.proximos_passos);
+  if (a.pendencias?.length) o += h(T.pend) + ul(a.pendencias);
+  return o;
+}
+/* para WeChat, WhatsApp e bloco de notas: sem símbolo de formatação */
+function ataText(a) {
+  const T = L[a.meta?.idioma] || L["português"], out = [a.titulo, [...metaLine(a.meta), (a.meta.participantes || []).join(", ")].filter(Boolean).join(" · ")];
+  const sec = (t, x) => { if (x.length) out.push("", t.toUpperCase(), ...x) }, none = [T.nd, T.ni];
+  sec(T.resumo, a.resumo ? [a.resumo] : []);
+  sec(T.acoes, (a.acoes || []).map(x => `• ${none.includes(x.responsavel) ? "" : x.responsavel + ": "}${x.tarefa}${!x.prazo || none.includes(x.prazo) ? "" : " – " + x.prazo}`));
+  sec(T.decisoes, (a.decisoes || []).map(x => "• " + x));
+  sec(T.topicos, (a.topicos || []).map(t => `${t.titulo}: ${t.resumo}`));
+  sec(T.prox, (a.proximos_passos || []).map(x => "• " + x));
+  sec(T.pend, (a.pendencias || []).map(x => "• " + x));
+  return out.join("\n");
+}
 async function regen(forceLang) {
   if (!current.id || !leaveEdit()) return;
-  const now = view.mode === "hist" ? view.data?.ata : live?.ata;
-  if (now?.meta?.editada && !confirm("Esta ata foi editada à mão. Regerar apaga as suas mudanças. Continuar?")) return;
+  if (Object.values(versions().all).some(v => v.ata?.meta?.editada) && !confirm("Esta ata foi editada à mão. Regerar apaga as suas mudanças. Continuar?")) return;
   const prev = view;
   view = {mode:"live"};  // antes do POST: o evento "reset" pode chegar primeiro
   try { await post("/api/jobs/regen", {id: current.id, lang: typeof forceLang === "string" ? forceLang : lang}) }
   catch (e) { view = prev; toast(e.message, true) }
 }
 $("#regenBtn").addEventListener("click", regen);
+$("#redoBtn").addEventListener("click", () => { if (leaveEdit()) $("#redoDlg").showModal() });
+$("#redoOk").addEventListener("click", async () => {
+  const id = view.id; $("#redoDlg").close(); stopTape(); askNotify();
+  const prev = view; view = {mode:"live"};
+  try { await post("/api/jobs/redo", {id, lang}) } catch (e) { view = prev; toast(e.message, true) }
+});
 $("#pdfBtn").addEventListener("click", async () => {
   const id = current.id; if (!id) return;
   $("#pdfBtn").disabled = true;
   try {
-    const r = await fetch(`/api/files/${encodeURIComponent(id)}/ata.pdf`);
+    const r = await fetch(`/api/files/${encodeURIComponent(id)}/${shown?.prefix || "ata"}.pdf`);
     if (!r.ok) { let d; try { d = (await r.json()).detail } catch {} throw new Error(d || "Não deu para gerar o PDF.") }
     const a = document.createElement("a");
-    a.href = URL.createObjectURL(await r.blob()); a.download = `${id}_ata.pdf`; a.click();
+    a.href = URL.createObjectURL(await r.blob()); a.download = `${id}_${shown?.prefix || "ata"}.pdf`; a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 10000);
   } catch (e) { toast(e.message, true) }
   finally { $("#pdfBtn").disabled = false }
 });
 
+/* ------------------------------------------------------------------ ouvir a gravação */
+const audioOf = {}, tape = {a:new Audio(), id:null, rates:[1, 1.25, 1.5, 2], r:0};
+/* nas telas ao vivo: a gravação existe assim que para de gravar ou de enviar */
+const hasAudio = () => view.mode === "hist" ? !!audioOf[view.id] : view.mode === "live" && !!live?.id &&
+  (audioOf[live.id] || (["mic","file"].includes(live.kind) && ["speakers","review","ata","translate","done","error"].includes(live.phase)));
+function playFrom(sec) {
+  const id = view.mode === "hist" ? view.id : live?.id; if (!id || !hasAudio()) return;
+  player.pause();
+  if (tape.id !== id) { tape.id = id; tape.a.src = `/api/files/${encodeURIComponent(id)}/gravacao.wav`; tape.a.playbackRate = tape.rates[tape.r] }
+  const go = () => { tape.a.currentTime = sec; tape.a.play().catch(() => { toast("Não deu para abrir a gravação.", true); stopTape() }) };
+  tape.a.readyState >= 1 ? go() : tape.a.addEventListener("loadedmetadata", go, {once:true});
+  $("#tape").classList.remove("hidden");
+}
+function stopTape() {
+  tape.a.pause(); if (tape.id) { tape.a.removeAttribute("src"); tape.a.load() }  // solta o arquivo
+  tape.id = null; $("#tape").classList.add("hidden");
+  document.querySelectorAll(".ln.cur").forEach(x => x.classList.remove("cur"));
+}
+function tapeTick() {
+  if (!tape.id) return;
+  const t = tape.a.currentTime, d = tape.a.duration || 0;
+  $("#tpNow").textContent = fmtDur(t); $("#tpDur").textContent = fmtDur(d);
+  $("#tpBar").max = d || 1; if (document.activeElement !== $("#tpBar") || tape.a.paused === false) $("#tpBar").value = t;
+  let cur = null;
+  for (const b of document.querySelectorAll("#tr .ts[data-t]")) { if (+b.dataset.t <= t + 0.05) cur = b.closest(".ln"); else break }
+  const was = document.querySelector(".ln.cur");
+  if (was === cur) return;
+  was?.classList.remove("cur"); cur?.classList.add("cur");
+  if (cur && !tape.a.paused && !$("#tr textarea")) cur.scrollIntoView({block:"nearest", behavior:"smooth"});
+}
+for (const e of ["timeupdate","seeked","loadedmetadata"]) tape.a.addEventListener(e, tapeTick);
+for (const e of ["play","pause","ended"]) tape.a.addEventListener(e, () => $("#tpPlay").textContent = tape.a.paused ? "▶" : "❚❚");
+$("#tr").addEventListener("click", e => { const b = e.target.closest(".ts[data-t]"); if (b) { b.blur(); playFrom(+b.dataset.t) } });  // sem foco, o espaço pausa em vez de clicar de novo
+$("#tpPlay").addEventListener("click", () => tape.a.paused ? tape.a.play() : tape.a.pause());
+$("#tpBack").addEventListener("click", () => tape.a.currentTime = Math.max(0, tape.a.currentTime - 5));
+$("#tpBar").addEventListener("input", e => tape.a.currentTime = +e.target.value);
+$("#tpRate").addEventListener("click", e => { tape.r = (tape.r + 1) % tape.rates.length; tape.a.playbackRate = tape.rates[tape.r]; e.target.textContent = tape.rates[tape.r] + "×" });
+$("#tpClose").addEventListener("click", stopTape);
+addEventListener("keydown", e => {
+  if (!tape.id || /^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(e.target.tagName) || document.querySelector("dialog[open]")) return;
+  if (e.key === " ") { e.preventDefault(); $("#tpPlay").click() }
+  if (e.key === "Escape") stopTape();
+});
+
+/* ------------------------------------------------------------------ avisos fora da tela */
+function askNotify() { try { if (window.Notification?.permission === "default") Notification.requestPermission() } catch {} }
+function notify(title, body) {
+  if (!document.hidden && document.hasFocus()) return;
+  try { if (window.Notification?.permission === "granted") { const n = new Notification(title, {body, tag:"meeting-assistant"}); n.onclick = () => { window.focus(); n.close() } } } catch {}
+}
+function setAlert(msg) {
+  const was = $("#alertTxt").textContent;
+  $("#alertTxt").textContent = msg || ""; $("#alertBar").classList.toggle("hidden", !msg);
+  if (msg && msg !== was) notify("Atenção na gravação", msg);
+}
+
 /* ------------------------------------------------------------------ falantes */
 const player = new Audio();
+const namesDirty = () => [...document.querySelectorAll("#spkBox .inp")].some(i => i.value.trim() !== (spkList.find(s => String(s.id) === i.dataset.id)?.name || ""));
 let spkList = [], menuAt = 0;
 function renderSpeakers(id, list) {
   const box = $("#spkBox");
@@ -1231,7 +1437,7 @@ $("#spkBox").addEventListener("click", async e => {
   if (p) {
     const src = `/api/meetings/${encodeURIComponent(id)}/clip/${p.dataset.n}`;
     if (!player.paused && player.src.endsWith(src)) return player.pause();
-    player.src = src; player.play().catch(() => toast("Trecho de áudio não encontrado.", true));
+    tape.a.pause(); player.src = src; player.play().catch(() => toast("Trecho de áudio não encontrado.", true));
     return;
   }
   if (e.target.id !== "spkSave") return;
@@ -1330,6 +1536,9 @@ $("#recBtn").addEventListener("click", async () => {
   const online = !$("#sysSel").classList.contains("hidden"), mic = $("#micSel").value;
   const device = mic === "none" ? null : parseInt(mic, 10);
   if (Number.isNaN(device)) return toast("Selecione um microfone.", true);
+  askNotify();
+  if (live?.phase === "translate" && isBusy()) toast("Encerrando a tradução para começar…");
+  view = {mode:"start"};
   $("#recBtn").disabled = true;
   try { await post("/api/jobs/mic", {device, lang, speakers: numSpeakers(), system: online ? $("#sysSel").value : null}) } catch (e) { toast(e.message, true) }
   finally { $("#recBtn").disabled = false }
@@ -1343,7 +1552,8 @@ $("#cancelBtn").addEventListener("click", () => post("/api/jobs/cancel").catch(e
 
 async function sendFile(file, kind) {
   if (!file) return;
-  if (isBusy()) return toast("Já existe um processamento em andamento.", true);
+  if (isBusy() && live.phase !== "translate") return toast("Já existe um processamento em andamento.", true);
+  askNotify();
   view = {mode:"live"};
   live = {phase:"uploading", status:`Enviando ${file.name}…`, progress:0, lines:[], kind: kind === "txt" ? "txt" : "file", fonte:file.name};
   showLive();
@@ -1369,10 +1579,11 @@ document.addEventListener("drop", e => {
 });
 
 /* ------------------------------------------------------------------ conexão */
+const GONE = "O programa foi fechado e a gravação parou. O que foi gravado até aqui está salvo: abra o app de novo e use Refazer na reunião.";
 function connect() {
   const es = new EventSource("/api/events");
-  es.onopen = () => { $("#srvDot").className = "dot ok"; $("#srvTxt").textContent = "Servidor local conectado" };
-  es.onerror = () => { $("#srvDot").className = "dot bad"; $("#srvTxt").textContent = "Servidor desconectado — reconectando…" };
+  es.onopen = () => { $("#srvDot").className = "dot ok"; $("#srvTxt").textContent = "Servidor local conectado"; if ($("#alertTxt").textContent === GONE) setAlert("") };
+  es.onerror = () => { $("#srvDot").className = "dot bad"; $("#srvTxt").textContent = "Servidor desconectado — reconectando…"; if (live?.phase === "recording") setAlert(GONE) };
   es.onmessage = e => { try { onEvent(JSON.parse(e.data)) } catch (err) { console.error(err) } };
 }
 

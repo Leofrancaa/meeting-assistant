@@ -13,6 +13,7 @@ import os
 import queue
 import re
 import threading
+import time
 import traceback
 import wave
 import webbrowser
@@ -27,12 +28,15 @@ import diarize
 import glossary
 import sysaudio
 import tracks
+import translate
 from app import SR, LABELS, hms, log, safe_name, stamp
 
 WEB_DIR = os.path.join(core.APP_DIR, "web")
 LINE_RE = re.compile(r"^\[(\d+):(\d+):(\d+)\]")
 ID_RE = re.compile(r"^[\w\-. ]+$")
-FILE_KINDS = {"transcricao.txt", "ata.md", "ata.json", "ata.pdf", "gravacao.wav"}
+CODES = {"português": "pt", "English": "en", "中文": "zh"}
+# ata.* é a principal, no idioma escolhido; ata.en.* etc. são as traduções dela
+FILE_KINDS = {"transcricao.txt", "gravacao.wav"} | {f"ata{c}.{x}" for c in ("", ".pt", ".en", ".zh") for x in ("md", "json", "pdf")}
 LABEL_RE = re.compile(r"^Falante \d+$")
 TEXT_RE = re.compile(r"^(\[[\d:]+\]\s*(?:\[[\w-]+\]\s*)?(?:\[[^\]]+\]\s*)?)(.*)$")
 NAME_BAD = re.compile(r"[\[\]\x00-\x1f]")
@@ -59,7 +63,7 @@ class Bus:
     @staticmethod
     def _idle():
         return {"phase": "idle", "status": "Pronto.", "progress": None, "lines": [],
-                "ata": None, "md": None, "id": None, "kind": None, "fonte": None, "started_at": None,
+                "ata": None, "md": None, "versions": {}, "id": None, "kind": None, "fonte": None, "started_at": None,
                 "speakers": []}
 
     def _apply(self, ev):
@@ -75,6 +79,8 @@ class Bus:
                 st["phase_at"] = datetime.datetime.now().isoformat(timespec="seconds")
             st["phase"] = ev["phase"]
             st.update(ev.get("extra", {}))
+        elif t == "alert":
+            st["alert"] = ev["msg"]
         elif t == "queued":  # nomes já salvos: a ata começa sozinha depois da revisão
             st["queued"] = True
         elif t == "line":
@@ -82,7 +88,9 @@ class Bus:
         elif t == "lines":  # troca a transcrição inteira (revisão final / falantes identificados)
             st["lines"], st["speakers"] = list(ev["lines"]), ev.get("speakers", [])
         elif t == "ata":
-            st["ata"], st["md"], st["id"] = ev["ata"], ev["md"], ev["id"]
+            st["ata"], st["md"], st["id"], st["versions"] = ev["ata"], ev["md"], ev["id"], {}
+        elif t == "version":
+            st["versions"][ev["lang"]] = ev["version"]
 
     def publish(self, ev):
         with self.lock:
@@ -137,11 +145,22 @@ class Runner:
         self.voices = diarize.Voices(os.path.join(core.APP_DIR, "vozes.json"))
 
     # ---- infra
+    def blocked(self):
+        """Ocupado de verdade. Tradução não conta: ela para na hora para dar lugar a outra reunião."""
+        return self.busy and self.bus.state["phase"] != "translate"
+
     def start(self, kind, fonte, fn, *args):
+        if self.busy and self.bus.state["phase"] == "translate" and kind != "translate":
+            self.cancel.set()  # traduzir pode ficar para depois; gravar a próxima reunião, não
+            self.bus.status("Encerrando a tradução…")
+            end = time.monotonic() + 60
+            while self.busy and time.monotonic() < end:
+                time.sleep(0.1)
         with self.lock:
             if self.busy:
                 raise HTTPException(409, "Já existe um processamento em andamento.")
             self.busy = True
+        os.makedirs(self.out_dir, exist_ok=True)
         self.cancel.clear()
         self.go.clear()
         self.bus.publish({"type": "reset", "job": {
@@ -150,9 +169,10 @@ class Runner:
 
         def wrapper():
             try:
+                core.keep_awake(True)
                 fn(*args)
             except Cancelled:
-                self.bus.status("Cancelado. A transcrição parcial ficou salva.")
+                self.bus.status("Cancelado. Nada mudou nesta reunião." if kind == "redo" else "Cancelado. A transcrição parcial ficou salva.")
                 self.bus.phase("cancelled")
             except Exception as e:
                 log.error(traceback.format_exc())
@@ -160,6 +180,7 @@ class Runner:
                 self.bus.phase("error", error=str(e))
             finally:
                 self.rec = None
+                core.keep_awake(False)
                 with self.lock:
                     self.busy = False
 
@@ -232,8 +253,9 @@ class Runner:
         log.error("Diarização: %s", e)
         self.bus.publish({"type": "warn", "msg": f"Não deu para identificar quem fala: {e}"})
 
-    def _finish_diar(self, job, segs, mid, audio, tr, fonte):
-        """Espera a diarização, cruza com as falas e grava transcrição + falantes. Devolve as linhas."""
+    def _finish_diar(self, job, segs, mid, audio, tr, fonte, known=None):
+        """Espera a diarização, cruza com as falas e grava transcrição + falantes. Devolve as linhas.
+        known: falantes de uma transcrição anterior da mesma gravação, para aproveitar os nomes."""
         lines = [g.line() for g in segs]
         if job and segs:
             self.bus.phase("speakers")
@@ -241,7 +263,7 @@ class Runner:
             try:
                 d = job.wait(lambda p: self.bus.status("Identificando quem fala…", p), self.cancel.is_set)
                 if d["segs"]:
-                    data = self._build_speakers(d, segs, mid, audio)
+                    data = self._build_speakers(d, segs, mid, audio, known)
                     data["meta"] = {"data": self._when(mid), "fonte": fonte, "duracao": hms(len(audio) / SR)}
                     self._save_speakers(mid, data)
                     try:
@@ -309,7 +331,8 @@ class Runner:
                 log.info("Idioma corrigido %s: [%s] %s -> [%s] %s", hms(x["start"]), x["lang"], x["text"], best, text)
                 x["lang"], x["text"] = best, text
 
-    def _build_speakers(self, d, segs, mid, audio):
+    def _build_speakers(self, d, segs, mid, audio, known=None):
+        known = [(sp["name"], diarize.unit(sp["embedding"])) for sp in known or [] if sp.get("name") and sp.get("embedding")]
         fix = glossary.load(core.APP_DIR).fix
         falas = diarize.assign(segs, d["segs"], fix)
         used = {x["spk"] for x in falas}
@@ -320,6 +343,10 @@ class Runner:
             name, score = (self.voices.match(sp["embedding"], self.cfg["voice_threshold"])
                            if sp["embedding"] else (None, 0.0))
             log.info("Falante %d: %.0fs, voz mais próxima %.2f -> %s", sp["id"], sp["dur"], score, name)
+            if known and sp["embedding"]:  # mesma gravação: a voz é quase idêntica à de antes
+                near, who = max((float(v @ diarize.unit(sp["embedding"])), n) for n, v in known)
+                if near >= 0.7:
+                    name, score = who, near
             a, b = sp["clip"]
             diarize.write_wav(self._internal(mid, f"falante_{sp['id']}.wav"), audio[int(a * SR):int(b * SR)])
             speakers.append({"id": sp["id"], "name": name, "auto": bool(name), "score": round(score, 2),
@@ -391,9 +418,16 @@ class Runner:
                 regen = True
         self._save_speakers(mid, data)
         if ata:
+            before = translate.digest(ata)
             ata = self._swap_names(ata, swap)
             self._participants(ata["meta"], data)
             self._save_ata(mid, ata)
+            for v in self._versions(mid, ata).values():
+                synced = v.get("base") == before
+                memory = {self._swap_names(a, swap): self._swap_names(b, swap) for a, b in v.get("memoria", {}).items()}
+                v = {**self._swap_names(v, swap), "base": translate.digest(ata) if synced else v.get("base"), "memoria": memory}
+                self._participants(v["meta"], data)
+                self._save_ata(mid, v, v["meta"]["idioma"])
         if self.bus.state["id"] == mid:
             self.bus.publish({"type": "lines", "lines": self._lines(data), "speakers": self._public(data)})
         return regen and os.path.exists(jp) and self.ata_mid != mid
@@ -425,7 +459,7 @@ class Runner:
     def _not_running(self, mid):
         """Antes da ata, o processamento regrava a transcrição inteira: uma correção feita ali se perderia."""
         st = self.bus.state
-        if self.busy and st["id"] == mid and st["phase"] not in ("ata", "loaded", "done"):
+        if self.busy and st["id"] == mid and st["phase"] not in ("ata", "loaded", "translate", "done"):
             raise HTTPException(409, "Espere terminar a transcrição para corrigir.")
 
     def edit_line(self, mid, index, text, new):
@@ -467,16 +501,21 @@ class Runner:
             if self.bus.state["id"] == mid:
                 self.bus.publish({"type": "lines", "lines": lines, "speakers": self._public(data) if data else []})
 
-    def edit_ata(self, mid, new, when):
-        """Grava a ata corrigida à mão (md, json e pdf)."""
+    def edit_ata(self, mid, new, when, version=None):
+        """Grava a ata corrigida à mão (md, json e pdf). version: idioma da versão editada; None = a principal.
+        Editar a principal deixa as traduções desatualizadas; editar uma tradução só muda ela."""
         with self.names_lock:
             if self.ata_mid == mid:
                 raise HTTPException(409, "A ata está sendo gerada agora. Espere terminar.")
-            try:
-                with open(self.path_for(mid, "ata.json"), encoding="utf-8") as f:
-                    old = json.load(f)
-            except (OSError, ValueError):
+            main = old = self._main(mid)
+            if not main:
                 raise HTTPException(404, "Esta reunião ainda não tem ata.")
+            if version in (None, main["meta"].get("idioma", "português")):
+                version = None
+            else:
+                when, old = None, self._versions(mid, main).get(version)  # a data se muda na principal
+                if not old:
+                    raise HTTPException(404, "Esta reunião ainda não tem ata neste idioma.")
             ata, meta = core.normalize_ata(core.map_text(new, clean_text)), old["meta"]
             lang = meta.get("idioma", "português")
             L = LABELS.get(lang, LABELS["português"])
@@ -488,9 +527,17 @@ class Runner:
                 raise HTTPException(400, "A ata ficou vazia.")
             before, meta["data"] = meta.get("data"), when or meta.get("data")
             ata = core.date_ata(ata, meta["data"], lang, core.normalize_ata(old), before)
-            meta["editada"] = True
+            same = ata == core.normalize_ata(old)
+            meta["editada"] = meta.get("editada", False) or not same
             full = {"meta": meta, **ata}
+            if version:
+                self._save_ata(mid, {**full, "base": old.get("base"), "memoria": old.get("memoria", {})}, version)
+                return
             md = self._save_ata(mid, full)
+            for v in self._versions(mid, main).values():  # a data da reunião é uma só
+                if v["meta"].get("data") != meta["data"]:
+                    v["meta"]["data"] = meta["data"]
+                    self._save_ata(mid, v, v["meta"]["idioma"])
             data = self._load_speakers(mid)
             if data and data.get("meta"):  # para regerar com a data certa
                 data["meta"]["data"] = meta["data"]
@@ -511,21 +558,58 @@ class Runner:
         if data:
             meta["participantes"] = list(dict.fromkeys(self._label(sp) for sp in data["speakers"]))
 
-    def _save_ata(self, mid, ata):
-        meta = ata["meta"]
-        md = core.render_md(ata, meta.get("idioma", "português"), meta)
-        self._write(self.path_for(mid, "ata.md"), md)
-        self._write(self.path_for(mid, "ata.json"), json.dumps(ata, ensure_ascii=False, indent=2))
+    def _read_json(self, path):
         try:
-            self.make_pdf(mid, ata)
+            with open(path, encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return None
+
+    def _main(self, mid):
+        return self._read_json(self.path_for(mid, "ata.json"))
+
+    def _versions(self, mid, main):
+        """{idioma: ata} das traduções guardadas (sem a principal)."""
+        out = {}
+        for lang, code in CODES.items():
+            v = self._read_json(self.path_for(mid, f"ata.{code}.json")) if lang != main["meta"].get("idioma", "português") else None
+            if v:
+                out[lang] = v
+        return out
+
+    def _show(self, v, main=None):
+        """Uma versão como a tela recebe. stale: a principal mudou depois desta tradução."""
+        lang = v["meta"].get("idioma", "português")
+        return {"ata": {k: x for k, x in v.items() if k not in ("base", "memoria")}, "md": core.render_md(v, lang, v["meta"]),
+                "prefix": f"ata.{CODES[lang]}" if main else "ata", "stale": bool(main) and v.get("base") != translate.digest(main)}
+
+    def _save_ata(self, mid, ata, version=None):
+        """version: idioma, se for uma tradução."""
+        meta, name = ata["meta"], f"ata.{CODES[version]}" if version else "ata"
+        md = core.render_md(ata, meta.get("idioma", "português"), meta)
+        self._write(self.path_for(mid, name + ".md"), md)
+        self._write(self.path_for(mid, name + ".json"), json.dumps(ata, ensure_ascii=False, indent=2))
+        try:
+            self.make_pdf(mid, ata, name)
         except Exception:  # ex.: PDF aberto no leitor; é refeito no download
             log.error("PDF: %s", traceback.format_exc())
         return md
 
-    def make_pdf(self, mid, ata):
+    def make_pdf(self, mid, ata, name="ata"):
         from ata_pdf import build_pdf
 
-        build_pdf(ata, self.path_for(mid, "ata.pdf"))
+        build_pdf(ata, self.path_for(mid, name + ".pdf"))
+
+    def _drop_atas(self, mid, main=False):
+        """Apaga as traduções (e a principal, se main)."""
+        for c in ([""] if main else []) + [".pt", ".en", ".zh"]:
+            for x in ("json", "md", "pdf"):
+                try:
+                    os.remove(self.path_for(mid, f"ata{c}.{x}"))
+                except FileNotFoundError:
+                    pass
+                except OSError as e:  # PDF aberto no leitor
+                    log.warning("Ata antiga: %s", e)
 
     # ---- arquivo de áudio
     def job_file(self, path, display, lang, num=0, when=None):
@@ -534,7 +618,7 @@ class Runner:
         mid = f"{safe_name(os.path.splitext(display)[0])}_{stamp()}"
         if when:
             self.when[mid] = when
-        wav, diar = path + ".16k.wav", None
+        wav, diar = self.path_for(mid, "gravacao.wav"), None  # fica guardado: ouvir as falas e refazer a transcrição
         try:
             self.bus.phase("decoding", id=mid)
             self.bus.status("Decodificando áudio…")
@@ -555,12 +639,57 @@ class Runner:
         finally:
             if diar:
                 diar.close()
-            for p in (path, wav):
+            for p in (path, *([] if os.path.exists(self.path_for(mid, "transcricao.txt")) else [wav])):
                 try:
                     os.remove(p)
                 except OSError:
                     pass
         self.review_or_finish(mid, lines, lang, display, dur)
+
+    # ---- de novo, a partir da gravação guardada
+    def job_redo(self, mid, lang, num=0):
+        """Refaz a transcrição com o glossário e o programa de agora. Até ela ficar pronta, nada do que existe é mexido."""
+        wav, duo = self.path_for(mid, "gravacao.wav"), self._internal(mid, "faixas.wav")
+        old = self._load_speakers(mid)
+        meta = {**((old or {}).get("meta") or {}), **((self._main(mid) or {}).get("meta") or {})}
+        fonte = meta.get("fonte") or ("reunião online" if os.path.exists(duo) else "microfone")
+        try:
+            self.when[mid] = datetime.datetime.strptime(meta.get("data", ""), "%d/%m/%Y %H:%M")
+        except ValueError:
+            pass
+        self.bus.phase("loading", id=mid)
+        diar, tr = None, core.Transcriber(self.cfg, self.bus.status)
+        try:
+            self.bus.phase("refining")
+            full, who, alt = (self._merge_tracks(mid, wav) if os.path.exists(duo) else None) or (diarize.read_wav(wav), None, None)
+            diar = self._start_diar(wav, num, who)
+            segs = self._transcribe_all(tr, full, "Refazendo a transcrição",
+                                        lambda g: self.bus.publish({"type": "line", "line": g.line()}), alt)
+            if not segs:
+                raise RuntimeError("nenhuma fala reconhecida na gravação. A transcrição anterior foi mantida.")
+            lines = self._finish_diar(diar, segs, mid, full, tr, fonte, (old or {}).get("speakers"))
+            if not self._same_run(mid, lines):  # a identificação de quem fala foi pulada ou falhou: os nomes antigos não valem mais
+                self._remove(self._internal(mid, "falantes.json"))
+            with self.names_lock:
+                self._drop_atas(mid, main=True)
+        finally:
+            if diar:
+                diar.close()
+            tr.close()
+            del tr
+            gc.collect()
+        self.review_or_finish(mid, lines, lang, fonte, len(full) / SR)
+
+    def _same_run(self, mid, lines):
+        data = self._load_speakers(mid)
+        return not data or self._lines(data) == lines
+
+    @staticmethod
+    def _remove(path):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
 
     # ---- microfone
     def _levels(self, online):
@@ -580,6 +709,12 @@ class Runner:
     def warn(self, msg):
         self.bus.publish({"type": "warn", "msg": msg})
 
+    def alert(self, msg):
+        """Aviso que fica na tela até o problema passar ("" = passou)."""
+        if msg:
+            log.warning(msg)
+        self.bus.publish({"type": "alert", "msg": msg})
+
     def _merge_tracks(self, mid, wav):
         """Reunião online: refaz a gravação a partir das duas faixas, sem voz repetida. (áudio, faixa por quadro, outra faixa) ou None."""
         self.bus.status("Juntando microfone e som do PC…")
@@ -590,7 +725,14 @@ class Runner:
                 return None
             out, who, alt = tracks.clean(*(x[:, i].astype(np.float32) / 32768 for i in (0, 1)))
             diarize.write_wav(wav + ".tmp", out)
-            os.replace(wav + ".tmp", wav)
+            for k in range(20):
+                try:
+                    os.replace(wav + ".tmp", wav)
+                    break
+                except PermissionError:  # Windows: o navegador ainda está tocando o arquivo antigo
+                    if k == 19:
+                        raise
+                    time.sleep(0.25)
             return out, who, alt
         except Exception:  # fica a mistura feita ao vivo
             log.error("Faixas: %s", traceback.format_exc())
@@ -608,7 +750,7 @@ class Runner:
         try:
             loop = sysaudio.Loopback(system, self.warn) if system else None
             duo = self._internal(mid, "faixas.wav") if loop and device is not None else None
-            self.rec = core.MicRecorder(device, chunk_q.put, self.cfg, wav, loop, self._levels(bool(system)), duo)
+            self.rec = core.MicRecorder(device, chunk_q.put, self.cfg, wav, loop, self._levels(bool(system)), duo, self.alert)
             self.rec.start()
             self.when[mid] = datetime.datetime.now()
             self.bus.phase("recording", device=tr.device, online=bool(system),
@@ -653,6 +795,7 @@ class Runner:
         finally:
             if self.rec:
                 self.rec.stop()
+            self.alert("")
             if diar:
                 diar.close()
             tr.close()
@@ -744,6 +887,72 @@ class Runner:
             self._generate(mid, lines, lang, fonte, dur)
         finally:
             self.ata_mid = None
+        self._translate(mid)
+        self.bus.status("Arquivos salvos na pasta das atas.", progress=1.0)
+        self.bus.phase("done")
+
+    # ---- a mesma ata nos outros idiomas
+    def _translate(self, mid, langs=None, force=False):
+        """Traduz a ata principal. Uma falha aqui não estraga nada: a principal já está salva.
+        force: refaz também a tradução que foi editada à mão."""
+        main = self._main(mid)
+        langs = [l for l in langs or self.cfg.get("ata_versions") or [] if l in CODES and main and l != main["meta"].get("idioma", "português")]
+        if not langs:
+            return
+        self.bus.phase("translate")
+        failed = []
+        try:
+            for k, lang in enumerate(langs):
+                self._translate_one(mid, lang, force, f"{k + 1}/{len(langs)} · " if len(langs) > 1 else "", failed)
+        except InterruptedError:
+            self.cancel.clear()
+            self.bus.publish({"type": "note", "msg": "Tradução parada. Para fazer depois, abra a ata e escolha o idioma."})
+        except Exception as e:
+            log.error("Tradução: %s", traceback.format_exc())
+            self.warn(f"A ata está salva, mas a tradução falhou: {e}")
+        if failed:
+            self.warn(f"{len(failed)} {'frase ficou' if len(failed) == 1 else 'frases ficaram'} sem tradução, porque o modelo trocava número, dia ou nome. Confira.")
+
+    def _translate_one(self, mid, lang, force, tag, failed):
+        name = {"português": "português", "English": "inglês", "中文": "chinês"}[lang]
+        for _ in range(3):  # a principal pode ser editada enquanto a LLM trabalha
+            with self.names_lock:
+                main = self._main(mid)
+                old = self._versions(mid, main).get(lang) if main else None
+            if not main or (old and not force and (old.get("base") == translate.digest(main) or old["meta"].get("editada"))):
+                return
+            src = main["meta"].get("idioma", "português")
+            people = [*main["meta"].get("participantes", []), *(a["responsavel"] for a in main["acoes"])]
+            undef = {v for l in LABELS.values() for v in (l["nd"], l["ni"])}
+            tr = translate.Translator(self.cfg, src, lang, list(dict.fromkeys(p for p in people if p not in undef)), (old or {}).get("memoria"),
+                                      lambda done, tot: self.bus.status(f"Traduzindo a ata para {name}…", (done / tot) if tot else None), self.cancel.is_set)
+            new = tr.ata(core.normalize_ata(main))
+            with self.names_lock:
+                if translate.digest(self._main(mid) or {**main, "titulo": None}) != translate.digest(main):
+                    continue
+                meta = {**main["meta"], "idioma": lang, "traduzida_de": src, "editada": False}
+                full = {"meta": meta, **new, "base": translate.digest(main), "memoria": tr.memory}
+                self._save_ata(mid, full, lang)
+                failed += tr.failed
+                self.bus.publish({"type": "version", "id": mid, "lang": lang, "version": self._show(full, main)})
+            return
+
+    def job_translate(self, mid, langs=None, force=False):
+        """Faz ou atualiza as traduções de uma reunião do histórico."""
+        main = self._main(mid)
+        if not main:
+            raise RuntimeError("esta reunião ainda não tem ata")
+        ok, msg = core.ollama_check(self.cfg)
+        if not ok:
+            raise core.LLMError(msg)
+        m = self.meeting(mid)
+        self.bus.phase("translate", id=mid)
+        self.bus.publish({"type": "lines", "lines": m["lines"], "speakers": m["speakers"]})
+        self.bus.publish({"type": "ata", "ata": m["ata"], "md": m["md"], "id": mid})
+        for lang, v in m["versions"].items():
+            if v["prefix"] != "ata":
+                self.bus.publish({"type": "version", "id": mid, "lang": lang, "version": v})
+        self._translate(mid, langs, force)
         self.bus.status("Arquivos salvos na pasta das atas.", progress=1.0)
         self.bus.phase("done")
 
@@ -781,6 +990,7 @@ class Runner:
             pass
         self._participants(meta, data)
         ata = core.date_ata(ata, meta["data"], lang)  # "até sexta" -> "até sexta (18/12/2026)"
+        self._drop_atas(mid)  # as traduções eram da ata anterior
         md = self._save_ata(mid, {"meta": meta, **ata})
         self.bus.publish({"type": "ata", "ata": {"meta": meta, **ata}, "md": md, "id": mid})
         got = core.text_lang(core.ata_text(ata))
@@ -789,6 +999,7 @@ class Runner:
 
     # ---- histórico
     def history(self):
+        os.makedirs(self.out_dir, exist_ok=True)  # alguém pode ter apagado a pasta com o app aberto
         items = []
         for name in os.listdir(self.out_dir):
             if not name.endswith("_transcricao.txt"):
@@ -819,7 +1030,7 @@ class Runner:
         if not os.path.exists(tp):
             raise HTTPException(404, "Reunião não encontrada.")
         # nomes exatos: outra reunião pode ter um id que começa igual
-        rx = re.compile(re.escape(mid) + r"_(ata\.(pdf|md|json)|(gravacao|faixas)\.wav|falantes\.json|falante_\d+\.wav)(\.tmp)?")
+        rx = re.compile(re.escape(mid) + r"_(ata(\.(pt|en|zh))?\.(pdf|md|json)|(gravacao|faixas)\.wav|falantes\.json|falante_\d+\.wav)(\.tmp)?")
         with self.names_lock:
             names = sorted((n for n in os.listdir(self.out_dir) if rx.fullmatch(n)),
                            key=lambda n: not n.endswith(".pdf"))  # o PDF é o que costuma estar aberto
@@ -838,20 +1049,15 @@ class Runner:
             raise HTTPException(404, "Reunião não encontrada.")
         with open(tp, encoding="utf-8") as f:
             lines = [ln.rstrip("\n") for ln in f if ln.strip()]
-        ata = md = None
-        jp, mp = self.path_for(mid, "ata.json"), self.path_for(mid, "ata.md")
-        if os.path.exists(jp):
-            with open(jp, encoding="utf-8") as f:
-                ata = json.load(f)
-        if os.path.exists(mp):
-            with open(mp, encoding="utf-8") as f:
-                md = f.read()
+        ata = self._main(mid)
+        shown = {}
+        if ata:
+            shown = {ata["meta"].get("idioma", "português"): self._show(ata), **{l: self._show(v, ata) for l, v in self._versions(mid, ata).items()}}
         files = [k for k in sorted(FILE_KINDS) if os.path.exists(self.path_for(mid, k))]
-        if ata and "ata.pdf" not in files:
-            files.append("ata.pdf")  # gerado na hora do download
+        files += [f"{v['prefix']}.pdf" for v in shown.values() if f"{v['prefix']}.pdf" not in files]  # gerado na hora do download
         data = self._load_speakers(mid)
-        return {"id": mid, "lines": lines, "ata": ata, "md": md, "files": files,
-                "speakers": self._public(data) if data else []}
+        return {"id": mid, "lines": lines, "ata": ata, "md": next(iter(shown.values()))["md"] if ata else None, "versions": shown,
+                "files": files, "speakers": self._public(data) if data else []}
 
 
 # --------------------------------------------------------------------------- API
@@ -956,27 +1162,27 @@ async def job_audio(request: Request, name: str, lang: str, speakers: int = 0, m
     """modified: data do arquivo (ms), que costuma ser a hora em que a gravação terminou."""
     lang_ok(lang)
     speakers_ok(speakers)
-    if runner.busy:
+    if runner.blocked():
         raise HTTPException(409, "Já existe um processamento em andamento.")
     up_dir = os.path.join(runner.out_dir, "_uploads")
     os.makedirs(up_dir, exist_ok=True)
     display = os.path.basename(name) or "audio"
     dest = os.path.join(up_dir, f"{stamp()}_{safe_name(display)}")
     await save_body(request, dest, 4 * 1024 ** 3)
-    runner.start("file", display, runner.job_file, dest, display, lang, speakers, file_date(modified))
+    await asyncio.to_thread(runner.start, "file", display, runner.job_file, dest, display, lang, speakers, file_date(modified))
     return {"ok": True}
 
 
 @api.post("/api/jobs/txt")
 async def job_txt(request: Request, name: str, lang: str):
     lang_ok(lang)
-    if runner.busy:
+    if runner.blocked():
         raise HTTPException(409, "Já existe um processamento em andamento.")
     display = os.path.basename(name) or "transcricao.txt"
     stem = re.sub(r"_transcricao$", "", os.path.splitext(display)[0])
     mid = f"{safe_name(stem)}_{stamp()}"
     await save_body(request, runner.path_for(mid, "transcricao.txt"), 50 * 1024 ** 2)
-    runner.start("txt", display, runner.job_txt, mid, lang, display)
+    await asyncio.to_thread(runner.start, "txt", display, runner.job_txt, mid, lang, display)
     return {"ok": True}
 
 
@@ -996,7 +1202,7 @@ async def job_mic(request: Request):
     num = speakers_ok(body.get("speakers", 0))
     if recording.locked():
         raise HTTPException(409, "Espere terminar o cadastro de voz.")
-    runner.start("mic", "reunião online" if system else "microfone", runner.job_mic, device, lang, num, system)
+    await asyncio.to_thread(runner.start, "mic", "reunião online" if system else "microfone", runner.job_mic, device, lang, num, system)
     return {"ok": True}
 
 
@@ -1027,7 +1233,30 @@ async def job_regen(request: Request):
             fonte = json.load(f).get("meta", {}).get("fonte") or mid
     except (OSError, ValueError):
         pass
-    runner.start("regen", fonte, runner.job_txt, mid, lang, fonte)
+    await asyncio.to_thread(runner.start, "regen", fonte, runner.job_txt, mid, lang, fonte)
+    return {"ok": True}
+
+
+@api.post("/api/jobs/redo")
+async def job_redo(request: Request):
+    body = await request.json()
+    mid, lang = body.get("id", ""), lang_ok(body.get("lang", cfg["ata_language"]))
+    if not os.path.exists(runner.path_for(mid, "gravacao.wav")):
+        raise HTTPException(404, "Esta reunião não tem gravação guardada.")
+    if recording.locked():
+        raise HTTPException(409, "Espere terminar o cadastro de voz.")
+    await asyncio.to_thread(runner.start, "redo", mid, runner.job_redo, mid, lang, speakers_ok(body.get("speakers", 0)))
+    return {"ok": True}
+
+
+@api.post("/api/jobs/translate")
+async def job_translate(request: Request):
+    body = await request.json()
+    mid, lang = body.get("id", ""), body.get("lang")
+    main = runner._main(mid)
+    if not main:
+        raise HTTPException(404, "Esta reunião ainda não tem ata.")
+    await asyncio.to_thread(runner.start, "translate", main["meta"].get("fonte") or mid, runner.job_translate, mid, [lang_ok(lang)] if lang else None, bool(body.get("force")))
     return {"ok": True}
 
 
@@ -1044,14 +1273,12 @@ def meeting(mid: str):
 @api.get("/api/files/{mid}/{kind}")
 def download(mid: str, kind: str):
     p = runner.path_for(mid, kind)
-    if kind == "ata.pdf":  # sempre a partir da ata atual
-        try:
-            with open(runner.path_for(mid, "ata.json"), encoding="utf-8") as f:
-                ata = json.load(f)
-        except OSError:
+    if kind.endswith(".pdf"):  # sempre a partir da ata atual
+        ata = runner._read_json(runner.path_for(mid, kind[:-3] + "json"))
+        if not ata:
             raise HTTPException(404, "Esta reunião ainda não tem ata.")
         try:
-            runner.make_pdf(mid, ata)
+            runner.make_pdf(mid, ata, kind[:-4])
         except PermissionError:
             raise HTTPException(409, "O PDF está aberto em outro programa. Feche e tente de novo.")
     if not os.path.exists(p):
@@ -1112,8 +1339,19 @@ async def edit_ata(mid: str, request: Request):
             when = datetime.datetime.strptime(when, "%Y-%m-%dT%H:%M").strftime("%d/%m/%Y %H:%M")
         except (TypeError, ValueError):
             raise HTTPException(400, "Data inválida.")
-    await asyncio.to_thread(runner.edit_ata, mid, ata, when)
-    return runner.meeting(mid)
+    version = lang_ok(body["version"]) if body.get("version") else None
+    await asyncio.to_thread(runner.edit_ata, mid, ata, when, version)
+    m = runner.meeting(mid)
+    # corrigiu a principal: as traduções que ninguém editou acompanham, só nas frases que mudaram
+    late = [l for l, v in m["versions"].items() if v["stale"] and not v["ata"]["meta"].get("editada")]
+    started = False
+    if late and not runner.busy and core.ollama_check(cfg)[0]:
+        try:
+            runner.start("translate", m["ata"]["meta"].get("fonte") or mid, runner.job_translate, mid, late)
+            started = True
+        except HTTPException:
+            pass
+    return {**m, "translating": started}
 
 
 @api.get("/api/meetings/{mid}/clip/{n}")
