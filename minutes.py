@@ -64,6 +64,12 @@ DEAL_RE = re.compile(
 MUST_RE = re.compile(r"\b(?:tenho|terei|teremos|vou ter) (?:que|de) \w+r\b|\bI(?:'ll| will)? have to\b|我(?:得|需要)", re.IGNORECASE)  # "tenho que falar com eles"
 OFFERED_RE = re.compile(r"\bse vocês? (?:quer|precis|tiver|quis)|\bif you (?:want|need|have)|如果你(?:们)?(?:想|需要|有)", re.IGNORECASE)  # "se quiser, pode consultar"
 MAYBE_RE = re.compile(r"\bteria(?:m)? que\b|\bseria\b", re.IGNORECASE)
+# decisão precisa de aceite dito em voz alta: "dá para fazer" e "a gente pode enviar" são possibilidade e oferta
+AGREE_RE = re.compile(
+    r"\bde acordo\b|\bconcord(?:o|amos)\b|\bfechado\b|\bcombinado\b|\bpode ser\b(?=\s*[.,!]|\s*$)|\btá bom\b(?!\s*\?)|\bótimo\b|\bisso mesmo\b|\bboa ideia\b|"
+    r"\bagree[ds]?\b|\bdeal\b|\bsounds good\b|同意|好的|没问题|可以|^好[,，。]", re.IGNORECASE)
+DECIDED_RE = re.compile(r"\b(?:fica|ficou|está|tá) (?:decidid|definid|combinad|acertad|resolvid|responsáve)\w*|\bficou assim\b|\bdecidi(?:mos|do)\b|"
+                        r"\bwe(?:'ve| have)? (?:decided|agreed)\b|\bit's decided\b|决定|就这样", re.IGNORECASE)
 # "avaliar se dá para…" não é decisão de ninguém
 STUDY_RE = re.compile(r"(?:avalia|verifica|analis|anális|discuti|estuda|confirma|defini)\w*\b|(?:evaluat|assess|verif|check|discuss|analy|review|confirm|defin)\w*\b|"
                       r"评估|检查|确认|讨论|分析", re.IGNORECASE)
@@ -146,6 +152,35 @@ def vow_prompt():
 - "não": a fala explica um teste ou requisito, pergunta uma informação, dá opinião, fala do que seria possível ou do que já existe."""
 
 
+def holder_prompt():
+    return """Uma pessoa recebeu uma tarefa em uma reunião. Leia as falas seguintes. Quem ficou com a tarefa no fim?
+- "ela": a própria pessoa, ou ninguém mudou.
+- "outra": disseram o nome de outra pessoa que vai ficar responsável."""
+
+
+def settled_prompt():
+    return """Você confere as decisões da ata de uma reunião. Recebe uma DECISÃO e o TRECHO de onde ela saiu ([quem fala] fala, em português, inglês e chinês). O que o trecho mostra?
+- "combinado": um lado propôs e o outro aceitou, ou quem decide escolheu.
+- "possível": alguém só disse que dá para fazer, que existe a possibilidade ou que não vê problema.
+- "proposto": um lado propôs ou ofereceu, mas o outro lado não aceitou ou preferiu outro jeito."""
+
+
+def gap_prompt(lang):
+    """Com limite de tópicos por trecho, um assunto curto sumia sem aviso (a pergunta sobre a ISO 17025, por exemplo)."""
+    return f"""Faltou um pedaço na ata de uma reunião longa. Recebe esse pedaço da transcrição, numerado ([quem fala] fala, misturando português, inglês e chinês). Escreva em {NAME.get(lang, lang)} o que falta contar:
+- titulo: curto, o assunto principal do pedaço.
+- frases: 1 a 3 frases corridas, em terceira pessoa: o que foi perguntado, pedido ou explicado, com nomes, normas, empresas e números, e o que foi respondido. Em cada frase:
+  - linhas: as linhas que ela resume.
+  - texto: a frase, só com o que foi dito nessas linhas.
+- Pule cumprimento, espera e agradecimento. Resposta "não" ou "não tenho certeza" precisa aparecer. Nada de comentário que ninguém fez. Se o pedaço só tem conversa, frases = []."""
+
+
+def same_topic_prompt():
+    return """Recebe um TÓPICO de uma ata e um TRECHO NOVO da mesma reunião. O trecho novo fala do mesmo assunto do tópico?
+- "mesmo": continua ou completa o assunto do tópico.
+- "outro": é outro assunto."""
+
+
 def open_prompt(num):
     return f"""Trechos de uma reunião ([quem fala] fala, em português, inglês e chinês):
 {num}
@@ -192,8 +227,8 @@ Regras:
 
 
 def long_summary_prompt(lang):
-    return f"""Você escreve o título e o resumo da ata de uma reunião longa em {NAME.get(lang, lang)}. Recebe os tópicos já conferidos, na ordem da reunião, e as listas de ações, decisões e pendências.
-- resumo: de 4 a 6 frases para quem não estava lá. Comece dizendo entre quem foi a reunião e para quê. Depois os assuntos principais com o que cada lado pediu e respondeu, e termine com o que ficou combinado e o que continua em aberto. Só o que está no texto recebido, sem opinião nem comentário de importância. Não liste todos os testes, medidas ou itens: diga os grupos.
+    return f"""Você escreve o título e o resumo da ata de uma reunião longa em {NAME.get(lang, lang)}. Recebe as pessoas (com a empresa, quando se sabe), os tópicos já conferidos, na ordem da reunião, e as listas de ações, decisões e pendências.
+- resumo: de 4 a 6 frases para quem não estava lá. Comece dizendo entre quais empresas ou áreas foi a reunião, pelo nome, e para quê. Depois os assuntos principais com o que cada lado pediu e respondeu, e termine com o que ficou combinado e o que continua em aberto. Só o que está no texto recebido, sem opinião nem comentário de importância. Não liste todos os testes, medidas ou itens: diga os grupos.
 - titulo: até 12 palavras, os 2 ou 3 assuntos principais, sem "reunião" nem "resumo".
 """
 
@@ -316,6 +351,9 @@ TITLE_SCHEMA = _obj({"titulo": _STR})
 SUM_SCHEMA = _obj({"resumo": _STR, "titulo": _STR})
 
 
+GAP_SCHEMA = _obj({"titulo": _STR, "frases": {"type": "array", "maxItems": 3, "items": _obj({"linhas": _INTS, "texto": _STR})}})
+
+
 def long_topics_schema(most):
     return _obj({"topicos": {"type": "array", "maxItems": most, "items": _obj({
         "titulo": _STR, "frases": {"type": "array", "maxItems": 5, "items": _obj({"linhas": _INTS, "texto": _STR})}})}})
@@ -325,6 +363,9 @@ SPEECH_SCHEMA = _obj({"resposta": {"type": "string", "enum": ["promete", "pede",
 DEAL = {"promete", "pede", "combina"}
 SORT_SCHEMA = _obj({"resposta": {"type": "string", "enum": ["trabalho", "conversa", "vaga"]}})
 VOW_SCHEMA = _obj({"resposta": {"type": "string", "enum": ["assumiu", "foi pedido", "não"]}})
+HOLDER_SCHEMA = _obj({"resposta": {"type": "string", "enum": ["ela", "outra"]}})
+SETTLED_SCHEMA = _obj({"resposta": {"type": "string", "enum": ["combinado", "possível", "proposto"]}})
+TOPIC_SCHEMA = _obj({"resposta": {"type": "string", "enum": ["mesmo", "outro"]}})
 OPEN_SCHEMA = _obj({"resposta": {"type": "string", "enum": ["em aberto", "requisito", "respondida"]}})
 TRANS_SCHEMA = _obj({"translation": _STR})
 JUDGE_SCHEMA = _obj({"resposta": {"type": "string", "enum": ["dito", "parte", "inventado"]}})
@@ -996,8 +1037,9 @@ class Minutes:
                 num = "\n".join(f"{i}. [{w}] {t}" for i, (w, t) in ls)
                 d = self.ask(long_topics_prompt(self.lang, gl.for_llm(num), most), "TRANSCRIÇÃO\n" + num, long_topics_schema(most))
                 out = self.parse_topics(d, first, first + len(part) - 1, acts)
+                self.fill(out, rows, ls)
                 self.trim(out, part, first, num, acts)
-                return self.polish(out)
+                return sorted(self.polish(out), key=lambda t: min((i for _, x in t["frases"] for i in x), default=0))
             for t in core.by_parts(list(enumerate(part, first)), read):
                 old = next((o for o in topics if same_title(o["titulo"], t["titulo"])), None)
                 if old:  # o assunto voltou mais tarde: continua no mesmo tópico
@@ -1005,6 +1047,40 @@ class Minutes:
                 else:
                     topics.append(t)
         return acts, items, topics
+
+    def fill(self, out, rows, ls):
+        """Pedaço do trecho que nenhum tópico citou: escreve o que falta, no tópico vizinho se for o mesmo assunto, senão num novo."""
+        size = lambda i: max(len(CJK_RE.findall(rows[i - 1][1])), len(rows[i - 1][1].split()))
+        told, gaps, cur = {i for t in out for p in t["frases"] for i in p[1]}, [], []
+        for i in [*(i for i, _ in ls), 0]:
+            if i and i not in told and sum(map(size, cur)) < 220:
+                cur.append(i)
+                continue
+            if sum(size(k) for k in cur if size(k) > 3) >= 60:
+                gaps.append(cur)
+            cur = [i] if i and i not in told else []
+        for g in gaps:
+            self.status(self.tag("procurando assunto que faltou"))
+            try:
+                d = self.ask(gap_prompt(self.lang), "TRANSCRIÇÃO\n" + "\n".join(f"{i}. [{rows[i - 1][0]}] {rows[i - 1][1]}" for i in g), GAP_SCHEMA)
+                new = self.parse_topics({"topicos": [d]}, g[0], g[-1], [])
+                if not new:
+                    continue
+                for p in new[0]["frases"]:
+                    p[1] = p[1] or list(g)
+                near = max((t for t in out if any(p[1] and p[1][0] < g[0] for p in t["frases"])),
+                           key=lambda t: max(i for p in t["frases"] for i in p[1] if i < g[0]), default=None)
+                text = " ".join(s for p in new[0]["frases"] for s in p[0])
+                told_in = near and self.ask(same_topic_prompt(), f"TÓPICO: {near['titulo']}\n\nTRECHO NOVO: {new[0]['titulo']}. {text}",
+                                            TOPIC_SCHEMA, lang=False).get("resposta") == "mesmo"
+            except core.BadAnswer as e:
+                log.warning("Ata: pedaço sem resposta (linhas %d a %d): %s", g[0], g[-1], e)
+                continue
+            log.info("Ata: assunto que faltava (linhas %d a %d, %s): %s", g[0], g[-1], f"em {near['titulo']}" if told_in else "tópico novo", text[:200])
+            if told_in:
+                near["frases"] += new[0]["frases"]
+            else:
+                out += new
 
     def duties(self, rows, kinds):
         """As ações, fala por fala: o que ficou para depois e com quem. Cada uma passa por duas perguntas curtas e por DEAL_RE."""
@@ -1016,20 +1092,24 @@ class Minutes:
         for n, i in enumerate(todo, 1):
             self.status(self.tag(f"anotando ações, fala {n} de {len(todo)}"))
             who, text = rows[i - 1]
-            parts = sentences(text)
-            say = f"[{who}] " + (" ".join(p for p in parts if not MAYBE_RE.search(p)) or text)
-            before = "\n".join(f"[{w}] {t}" for w, t in rows[max(0, i - 6):i - 1])
+            # só a parte da fala em que alguém assume algo; o resto vai no trecho, como contexto
+            firm = " ".join(p for p in sentences(text) if DEAL_RE.search(p) and not MAYBE_RE.search(p)) or text
+            say = f"[{who}] {firm}"
+            before = "\n".join(f"[{w}] {t}" for w, t in rows[max(0, i - 6):i - (firm == text)])
             try:
                 d = self.ask(duty_prompt(self.lang, nd), f"PESSOAS: {', '.join(names)}\n\nTRECHO\n{before}\n\nFALA\n{say}", schema)
                 task, owner = self.duty(str(d.get("tarefa") or ""), self.val(d.get("quem")), who, say, names)
                 if not task:
                     continue
                 sort = self.ask(sort_prompt(), "TAREFA: " + task, SORT_SCHEMA, lang=False).get("resposta")
+                later = "\n".join(f"[{w}] {t}" for w, t in rows[i:i + 6])
+                moved = owner not in (nd, who) and later and self.ask(
+                    holder_prompt(), f"PESSOA: {owner}\nTAREFA: {task}\n\nFALAS SEGUINTES\n{later}", HOLDER_SCHEMA, lang=False).get("resposta") == "outra"
                 vow = self.ask(vow_prompt(), f"FALA\n{say}\n\nTAREFA: {'' if owner == nd else owner + ' — '}{task}", VOW_SCHEMA, lang=False).get("resposta")
             except core.BadAnswer as e:
                 log.warning("Ata: fala %d sem resposta: %s", i, e)
                 continue
-            why = ("ninguém assumiu" if vow == "não" else sort if sort != "trabalho" and not WITH_RE.search(task)
+            why = ("passou para outra pessoa" if moved else "ninguém assumiu" if vow == "não" else sort if sort != "trabalho" and not WITH_RE.search(task)
                    else "só ofereceu" if OFFERED_RE.search(say) else "não é combinado" if kinds[i] != "promete" and not DEAL_RE.search(say) else "")
             log.info("Ação %s (%s, linha %d): %s | %s", "tirada" if why else "anotada", why or kinds[i], i, owner, task)
             if not why:
@@ -1042,7 +1122,7 @@ class Minutes:
         first = "|".join(re.escape(p) for n in names for p in {n, *n.split()} if len(p) > 3)
         task = re.sub(rf"^(?:(?:{first or '$^'})\s+)*(?:(?:vou|vai|vão|vamos|will|is going to|会|将)\s*|fica(?:rá)? responsável por\s+|is responsible for\s+)", "",
                       re.sub(r"\s+", " ", task).strip(), flags=re.IGNORECASE).rstrip(".。")
-        yours = re.search(r"\s+(?:para|pra|to) (?:vocês?|you)\b|(?:给|发给)你们?", task)
+        yours = re.search(r"\s+(?:para|pra|to) (?:vocês?|you(?: guys| all)?)\b|(?:给|发给)你们?", task)
         if yours:  # "manda para vocês": quem manda é o lado de quem falou
             owner, task = who, task[:yours.start()] + task[yours.end():]
         if owner == self.L["nd"] and re.search(r"\beu (?:vou|posso|consigo)\b|\ba gente (?:vai|manda|envia|consegue|pode)\b|\b(?:I|we)(?:'ll| will| can)\b|我们?(?:会|来|去|可以)", say, re.IGNORECASE) \
@@ -1069,6 +1149,13 @@ class Minutes:
                     why = "já é ação"
                 elif f == "decisoes" and (STUDY_RE.match(t) or not proof(x)):
                     why = "não é decisão"
+                elif f == "decisoes" and not self.agreed(rows, x):
+                    why = "ninguém confirmou em voz alta"
+                elif f == "decisoes":
+                    near = range(max(1, min(x) - 1), min(len(rows), max(x) + 3) + 1) if max(x) - min(x) < 15 else x
+                    say = self.ask(settled_prompt(), f"DECISÃO: {t}\n\nTRECHO\n" + "\n".join(f"[{rows[i - 1][0]}] {rows[i - 1][1]}" for i in near),
+                                   SETTLED_SCHEMA, lang=False).get("resposta")
+                    why = "" if say == "combinado" else say
                 elif f == "pendencias":
                     say = self.ask(left, "PENDÊNCIA: " + t, OPEN_SCHEMA, lang=False).get("resposta")
                     why = "" if say == "em aberto" else say
@@ -1083,12 +1170,20 @@ class Minutes:
         return out
 
     @staticmethod
+    def agreed(rows, x):
+        """Alguém fechou o assunto ("fica decidido"), ou outra pessoa aceitou na mesma hora?"""
+        if any(DECIDED_RE.search(rows[i - 1][1]) for i in x):
+            return True
+        who = rows[min(x) - 1][0]
+        return any(rows[i - 1][0] != who and AGREE_RE.search(rows[i - 1][1]) for i in {*x, *range(max(x) + 1, min(len(rows), max(x) + 2) + 1)})
+
+    @staticmethod
     def drop_clause(s, bad):
         """Tira só o pedaço entre vírgulas que tem o número errado ("…, com mais de 50 anos de experiência, …")."""
         parts = re.split(r",\s+", s)
         keep = [p for p in parts if not any(re.search(rf"(?<!\d){re.escape(b)}(?!\d)", p) for b in bad)]
         ok = len(parts) > 2 and keep and keep[0] == parts[0] and sum(map(len, keep)) >= 0.5 * len(s)
-        return re.sub(r"[.!?]*$", ".", ", ".join(keep)) if ok else ""
+        return ", ".join(keep).rstrip(".!?") + "." if ok else ""
 
     def trim(self, out, rows, first, num, acts):
         """Tira o que ninguém disse e a frase com número ou dia errado. Aqui não reescreve: cada frase já junta muitas falas."""
@@ -1118,6 +1213,7 @@ class Minutes:
         sep = "" if self.lang == "中文" else " "
         body = lambda most: "\n".join(f"## {t['titulo']}\n" + sep.join(s for s, _ in t["frases"][:most]) for t in topics)
         src = next((b for b in map(body, (99, 3, 2)) if core.est_tokens(b) < 4500), body(1)[:15000]) + "\n\n" + self.show(acts, items)
+        src = "PESSOAS: " + ", ".join(f"{n} ({self.orgs[n]})" if n in self.orgs else n for n in self.names) + "\n\n" + src
         try:
             d = self.ask(long_summary_prompt(self.lang), src, SUM_SCHEMA)
             says = [(s, self.judge(judge_prompt(src), s)) for s in sentences(self.tidy(d.get("resumo"), acts))]
@@ -1141,7 +1237,12 @@ class Minutes:
         return "\n".join(out)
 
     def run(self, lines):
-        rows = [LINE_RE.match(ln).groups() for ln in lines if LINE_RE.match(ln)]
+        rows, self.orgs = [], {}
+        for who, text in (m.groups() for m in map(LINE_RE.match, lines) if m):
+            name, _, org = who.partition(" - ")  # "Laís Tanaka - BYD", de transcrição importada
+            if org:
+                self.orgs[name] = org
+            rows.append((name, text))
         chunks, first = [], 1
         for ch in core.chunk_lines([f"[{w}] {t}" for w, t in rows], self.cfg["chunk_tokens"]):
             chunks.append((first, rows[first - 1:first - 1 + len(ch)]))

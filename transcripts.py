@@ -95,8 +95,8 @@ def _turns(lines):
 
 
 def _names(raw):
-    """Nome limpo: "Laís Tanaka - BYD" -> "Laís Tanaka"; "Robson Dias1" -> "Robson Dias", se os dois aparecem."""
-    out = {w: re.sub(r"\s+", " ", re.sub(r"\s+[-–—|]\s.*$|\s*\([^)]*\)\s*$", "", w)).strip() or w for w in raw}
+    """Nome limpo: "Laís Tanaka (BYD)" -> "Laís Tanaka - BYD"; "Robson Dias1" -> "Robson Dias", se os dois aparecem."""
+    out = {w: re.sub(r"\s+[-–—|]\s+", " - ", re.sub(r"\s*\(([^)]{2,30})\)\s*$", r" - \1", re.sub(r"\s+", " ", w))).strip(" -") or w for w in raw}
     known = set(out.values())
     for w, n in out.items():
         base = re.sub(r"\s*\d+$", "", n)
