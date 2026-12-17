@@ -67,11 +67,16 @@ class Bus:
         if t == "reset":
             self.state = self._idle()
             self.state.update(ev.get("job", {}))
+            self.state["phase_at"] = self.state["started_at"]
         elif t == "status":
             st["status"], st["progress"] = ev["msg"], ev.get("progress")
         elif t == "phase":
+            if st["phase"] != ev["phase"]:
+                st["phase_at"] = datetime.datetime.now().isoformat(timespec="seconds")
             st["phase"] = ev["phase"]
             st.update(ev.get("extra", {}))
+        elif t == "queued":  # nomes já salvos: a ata começa sozinha depois da revisão
+            st["queued"] = True
         elif t == "line":
             st["lines"].append(ev["line"])
         elif t == "lines":  # troca a transcrição inteira (revisão final / falantes identificados)
@@ -352,6 +357,7 @@ class Runner:
             st = self.bus.state
             if lang and self.busy and st["id"] == mid and st["phase"] == "speakers":
                 self.go[mid] = lang  # review_or_finish segue direto para a ata
+                self.bus.publish({"type": "queued"})
             return regen
 
     def _rename(self, mid, names, remember):

@@ -156,14 +156,46 @@ select{width:100%;padding:9px 12px;border:1px solid var(--border-2);border-radiu
 .bar.rec>div{background:var(--rec)}
 .bar.ok>div{background:var(--ok)}
 @keyframes ind{0%{left:-30%}100%{left:100%}}
-.steps{display:flex;gap:6px;margin:10px 0 0;padding:0;list-style:none;font-size:12px;color:var(--faint)}
-.steps li{display:flex;align-items:center;gap:6px}
-.steps li+li::before{content:"";width:22px;height:1px;background:var(--border-2);margin-right:2px}
-.steps .n{width:18px;height:18px;border-radius:50%;border:1.5px solid var(--border-2);display:grid;place-items:center;font-size:10px;font-weight:700}
+.elapsed{font:12px var(--mono);color:var(--faint);white-space:nowrap}
+.steps{display:flex;margin:14px 0 2px;padding:0;list-style:none;font-size:13px;color:var(--faint)}
+.steps li{display:flex;align-items:center;gap:9px;min-width:0}
+.steps li+li{flex:1}
+.steps li+li::before{content:"";flex:1;min-width:14px;height:2px;border-radius:2px;background:var(--border-2);margin:0 3px 0 12px}
+.steps .n{position:relative;flex:none;width:26px;height:26px;border-radius:50%;border:2px solid var(--border-2);display:grid;place-items:center;font-size:12px;font-weight:700}
+.steps .s{display:grid;line-height:1.25;min-width:0}
+.steps small{font-size:11.5px;font-weight:400;color:var(--muted);white-space:nowrap}
+.steps small:empty{display:none}
 .steps li.now{color:var(--text);font-weight:600}
 .steps li.now .n{border-color:var(--accent);color:var(--accent)}
+.steps li.busy .n{border-color:var(--accent-soft);background:var(--accent-soft)}
+.steps li.busy .n::after,.gen-ring::after,.spin{content:"";position:absolute;inset:-2px;border-radius:50%;border:2.5px solid transparent;border-top-color:var(--accent);border-right-color:var(--accent);animation:spin .9s linear infinite}
+.steps li.busy+li::before{background:linear-gradient(90deg,var(--accent) 0 40%,var(--border-2) 40%) 0 0/40px 100%;animation:flow 1s linear infinite}
+.steps li.rec .n{border-color:var(--rec-soft);background:var(--rec-soft);color:var(--rec)}
+.steps li.rec .n::after{border-top-color:var(--rec);border-right-color:var(--rec)}
+.steps li.ask .n{border-color:var(--warn);color:var(--warn);background:var(--warn-soft);animation:ask 1.6s ease-in-out infinite}
+.steps li.ask small{color:var(--warn);font-weight:600}
 .steps li.done{color:var(--muted)}
-.steps li.done .n{background:var(--ok);border-color:var(--ok);color:#fff}
+.steps li.done .n{background:var(--ok);border-color:var(--ok);color:#fff;animation:pop .35s ease}
+.steps li.done+li::before{background:var(--ok)}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes flow{to{background-position:40px 0}}
+@keyframes ask{50%{box-shadow:0 0 0 6px var(--warn-soft)}}
+@keyframes pop{0%{transform:scale(.6)}70%{transform:scale(1.12)}}
+.btn .spin{position:static;inset:auto;display:inline-block;flex:none;width:14px;height:14px;border-color:transparent;border-top-color:currentColor;border-right-color:currentColor;border-width:2px}
+
+/* ata sendo gerada */
+.gen{width:min(440px,100%);text-align:center}
+.gen-ring{position:relative;width:56px;height:56px;border-radius:50%;background:var(--accent-soft);color:var(--accent);display:grid;place-items:center;margin:0 auto 14px}
+.gen-ring::after{border-width:3px}
+.gen-list{list-style:none;margin:20px 0 0;padding:0;display:grid;gap:4px;text-align:left}
+.gen-list li{position:relative;display:flex;align-items:center;gap:11px;padding:9px 12px;border-radius:9px;color:var(--faint)}
+.gen-list .n{position:relative;flex:none;width:20px;height:20px;border-radius:50%;border:2px solid var(--border-2);display:grid;place-items:center}
+.gen-list .n svg{width:12px;height:12px;stroke-width:3}
+.gen-list small{margin-left:auto;font:12px var(--mono);color:var(--accent-2)}
+.gen-list li.now{color:var(--text);font-weight:600;background:linear-gradient(90deg,var(--panel-2),var(--accent-soft),var(--panel-2)) 0 0/200% 100%;animation:sh 1.8s linear infinite}
+.gen-list li.now .n{border-color:transparent}
+.gen-list li.done{color:var(--muted)}
+.gen-list li.done .n{background:var(--ok);border-color:var(--ok);color:#fff}
 
 .panes{flex:1;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:14px;min-height:0}
 .pane{background:var(--panel);border:1px solid var(--border);border-radius:var(--r);box-shadow:var(--shadow);display:flex;flex-direction:column;min-height:0;position:relative;overflow:hidden}
@@ -232,8 +264,6 @@ select{width:100%;padding:9px 12px;border:1px solid var(--border-2);border-radiu
 .due small{display:block;font-weight:500;font-size:11.5px;white-space:nowrap}
 .due.none{min-width:0;background:transparent;color:var(--faint);font-weight:500;padding:0}
 .dash{color:var(--faint)}
-.skel{display:grid;gap:10px}
-.skel i{display:block;height:12px;border-radius:6px;background:linear-gradient(90deg,var(--panel-2),var(--border),var(--panel-2));background-size:200% 100%;animation:sh 1.4s infinite}
 @keyframes sh{0%{background-position:200% 0}100%{background-position:-200% 0}}
 
 /* edição da ata */
@@ -370,7 +400,7 @@ dialog textarea:focus{border-color:var(--accent)}
     <!-- início -->
     <section class="start" id="startView">
       <div class="start-inner">
-        <div class="busy-note hidden" id="busyNote"><svg class="i"><use href="#i-wave"/></svg><span>Há um processamento em andamento. Aguarde terminar para começar outro.</span><span class="spacer"></span><button class="btn sm" id="goLive">Acompanhar</button></div>
+        <div class="busy-note hidden" id="busyNote"><svg class="i"><use href="#i-wave"/></svg><span id="busyTxt">Há um processamento em andamento. Aguarde terminar para começar outro.</span><span class="spacer"></span><button class="btn sm" id="goLive">Acompanhar</button></div>
         <div class="hero"><h2>Como vai ser a reunião?</h2><p>Transcrição e ata são geradas aqui no computador. Nada sai da máquina.</p></div>
         <div class="setup">
           <label for="numSel">Participantes <select id="numSel"></select></label>
@@ -425,6 +455,7 @@ dialog textarea:focus{border-color:var(--accent)}
           <span class="badge" id="phaseBadge">—</span>
           <span class="status-txt" id="statusTxt"></span>
           <span class="spacer"></span>
+          <span class="elapsed hidden" id="stepT" title="Tempo nesta etapa"></span>
           <span class="timer hidden" id="recTimer">00:00</span>
           <button class="btn rec sm hidden" id="stopBtn">■ Parar e gerar ata</button>
           <button class="btn ghost sm hidden" id="cancelBtn">Cancelar</button>
@@ -432,10 +463,10 @@ dialog textarea:focus{border-color:var(--accent)}
         <div class="levels hidden" id="levels"><span>Microfone <i><b id="lvMic"></b></i></span><span id="lvPcBox">Som do PC <i><b id="lvPc"></b></i></span></div>
         <div class="bar" id="bar"><div id="barFill"></div></div>
         <ol class="steps" id="steps">
-          <li data-s="tr"><span class="n">1</span>Transcrição</li>
-          <li data-s="spk"><span class="n">2</span>Quem falou</li>
-          <li data-s="ata"><span class="n">3</span>Ata</li>
-          <li data-s="done"><span class="n">4</span>Pronto</li>
+          <li data-s="tr"><span class="n">1</span><span class="s">Transcrição<small></small></span></li>
+          <li data-s="spk"><span class="n">2</span><span class="s">Quem falou<small></small></span></li>
+          <li data-s="ata"><span class="n">3</span><span class="s">Ata<small></small></span></li>
+          <li data-s="done"><span class="n">4</span><span class="s">Pronto<small></small></span></li>
         </ol>
       </div>
       <div class="panes">
@@ -582,7 +613,7 @@ function renderMode() {
   }
   if (!online && none) none.remove();
   $("#recTxt").textContent = online ? "Gravar reunião online" : "Começar a gravar";
-  $("#recBtn").disabled = !online && !info?.mics.length;
+  $("#recBtn").disabled = isBusy() || (!online && !info?.mics.length);
 }
 $("#modeSeg").addEventListener("click", e => { const b = e.target.closest("button"); if (!b) return; recMode = b.dataset.m; store.set("ma.mode", recMode); renderMode() });
 $("#sysSel").addEventListener("change", e => store.set("ma.sys", e.target.value));
@@ -681,6 +712,7 @@ async function openHist(id) {
   renderAta(a, a ? null : "noata");
   setActions(id, m.files, !!a);
   renderHistory();
+  syncBusy();
 }
 
 /* ------------------------------------------------------------------ live state */
@@ -703,11 +735,17 @@ function onEvent(ev) {
       if (view.mode === "live") renderProgressLive();
       break;
     case "phase":
-      if (!live) return; live.phase = ev.phase; Object.assign(live, ev.extra || {});
+      if (!live) return;
+      if (live.phase !== ev.phase) live.phase_at = new Date().toISOString();
+      live.phase = ev.phase; Object.assign(live, ev.extra || {});
       if (view.mode === "live") { renderProgressLive(); renderHeaderLive(); labelSave(); if (!live.ata) renderAta(null, ataPlaceholder()) }
       if (ev.phase === "error") toast(ev.extra?.error || "Erro no processamento.", true);
       if (["done","error","cancelled","empty","review"].includes(ev.phase)) { loadHistory(); if (ev.phase === "review") { $("#tr").scrollTop = 0; toast("Transcrição pronta. Confira quem falou.") } if (ev.phase === "done") toast("Ata pronta.") }
       if (ev.phase === "recording" || ev.phase === "transcribing") loadHistory();
+      break;
+    case "queued":
+      if (!live) return; live.queued = true;
+      if (view.mode === "live") renderProgressLive();
       break;
     case "line":
       if (!live) return; live.lines.push(ev.line);
@@ -733,6 +771,22 @@ function onEvent(ev) {
   }
   renderLiveItem();
   $("#busyNote").classList.toggle("hidden", !isBusy());
+  if (ev.type === "phase") renderHistory();  // a reunião em andamento sai da lista: ela está no item de cima
+  syncBusy();
+}
+
+/* enquanto algo roda, os botões que começariam outro processamento ficam desligados e dizem por quê */
+function syncBusy() {
+  const busy = isBusy(), what = busy ? (PHASES[live.phase]?.[0] || "Processando") : "";
+  $("#busyTxt").textContent = `${what}… Aguarde terminar para começar outra reunião.`;
+  for (const b of [$("#regenBtn"), $("#genBtn")]) {
+    if (!b) continue;
+    b.dataset.tip ??= b.title;
+    b.disabled = busy;
+    b.title = busy ? `Espere terminar: ${what.toLowerCase()} em outra reunião.` : b.dataset.tip;
+  }
+  if (info) renderMode();
+  labelSave();
 }
 
 function renderLive() {
@@ -785,10 +839,17 @@ function setProgress(phase, status, progress) {
 
   const st = phase === "speakers" || phase === "review" ? 1 : TR_PHASES.has(phase) ? 0 : phase === "ata" ? 2 : ["done","hist"].includes(phase) ? 4 : phase === "hist-noata" ? 2 : -1;
   $("#steps").classList.toggle("hidden", st < 0 && !["error"].includes(phase));
+  const rec = phase === "recording" || phase === "stopping";
   document.querySelectorAll("#steps li").forEach((li, i) => {
-    li.className = i < st ? "done" : i === st && st < 4 ? "now" : "";
-    li.querySelector(".n").innerHTML = i < st ? icon("i-check") : i + 1;
+    const cls = i < st ? "done" : i === st && st < 4 ? "now" + (busy ? " busy" : phase === "review" ? " ask" : "") + (rec ? " rec" : "") : "";
+    if (li.className !== cls) {  // só quando muda, para não reiniciar a animação a cada aviso
+      li.className = cls;
+      li.querySelector(".n").innerHTML = i < st ? icon("i-check") : i + 1;
+    }
+    li.querySelector("small").textContent = i === st && st < 4 ? stepNote(phase, status || "", progress)
+      : i === 2 && st === 1 && busy && live?.queued ? "começa sozinha em seguida" : "";
   });
+  if (phase === "ata") renderGen(status || "");
 
   const isLive = view.mode === "live";
   $("#stopBtn").classList.toggle("hidden", !(isLive && phase === "recording"));
@@ -800,10 +861,48 @@ function setProgress(phase, status, progress) {
   const timing = isLive && (phase === "recording" || phase === "stopping") && live?.rec_started;
   $("#recTimer").classList.toggle("hidden", !timing);
   clearInterval(timerId);
+  const t1 = busy && isLive && !rec && Date.parse(live?.phase_at || ""), el = $("#stepT");
+  el.classList.toggle("hidden", !t1);
+  if (t1) { const tick = () => el.textContent = "nesta etapa há " + fmtDur((Date.now() - t1) / 1000); tick(); timerId = setInterval(tick, 1000) }
   if (timing) { const t0 = new Date(live.rec_started); const tick = () => $("#recTimer").textContent = fmtDur((Date.now() - t0) / 1000); tick(); timerId = setInterval(tick, 1000) }
 }
 const fmtDur = s => { s = Math.max(0, Math.floor(s)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60;
   return (h ? h + ":" + String(m).padStart(2, "0") : String(m).padStart(2, "0")) + ":" + String(x).padStart(2, "0") };
+
+/* texto curto embaixo da etapa atual */
+function stepNote(phase, status, progress) {
+  if (phase === "review") return "sua vez: dê os nomes";
+  if (phase === "hist-noata") return "não gerada";
+  if (phase === "recording") return "gravando";
+  if (phase === "ata") return GEN[genStage(status).i][1];
+  if (/chin[eê]s/i.test(status)) return "revisando o chinês";
+  if (/idioma/i.test(status)) return "conferindo idiomas";
+  const what = PHASES[phase]?.[0].toLowerCase() || "processando";
+  return progress > 0 ? `${what} · ${Math.round(progress * 100)}%` : what;
+}
+
+/* etapas da ata, pelo aviso que o servidor manda */
+const GEN = [
+  ["Ações, decisões e pendências", "anotando ações"],
+  ["Assuntos discutidos", "escrevendo os tópicos"],
+  ["Conferência com a transcrição", "conferindo as frases"],
+  ["Resumo e título", "escrevendo o resumo"],
+];
+function genStage(status) {
+  const part = status.match(/trecho (\d+)\/(\d+)/), frase = status.match(/frase (\d+) de (\d+)/);
+  const i = /resumo|traduz|salvos/i.test(status) ? 3 : /conferindo frase|ficou de fora/.test(status) ? 2 : /t[oó]picos/.test(status) ? 1 : 0;
+  return {i, part: part ? `Parte ${part[1]} de ${part[2]} da reunião` : "", note: frase ? `${frase[1]}/${frase[2]}` : /traduz/i.test(status) ? "traduzindo" : ""};
+}
+function renderGen(status) {
+  const box = $("#genList"); if (!box) return;
+  const g = genStage(status);
+  $("#genPart").textContent = g.part || "O modelo roda neste PC. Em reunião longa leva alguns minutos.";
+  [...box.children].forEach((li, i) => {
+    const cls = i < g.i ? "done" : i === g.i ? "now" : "";
+    if (li.className !== cls) { li.className = cls; li.querySelector(".n").innerHTML = i < g.i ? icon("i-check") : i === g.i ? '<span class="spin"></span>' : "" }
+    li.querySelector("small").textContent = i === g.i ? g.note : "";
+  });
+}
 
 let liveTick = null;
 function renderLiveItem() {
@@ -951,19 +1050,23 @@ function renderAta(a, placeholder) {
   $("#ataEdited").classList.toggle("hidden", !a?.meta?.editada);
   $("#edBtn").classList.toggle("hidden", !a); $("#edSave").classList.add("hidden"); $("#edCancel").classList.add("hidden");
   if (!a) {
+    if (placeholder === "gen") {
+      if (!$("#genList")) el.innerHTML = `<div class="empty-state" style="height:100%"><div class="gen"><div class="gen-ring">${icon("i-doc")}</div><b>Gerando a ata…</b><span id="genPart"></span>
+        <ol class="gen-list" id="genList">${GEN.map(g => `<li><span class="n"></span>${g[0]}<small></small></li>`).join("")}</ol></div></div>`;
+      return renderGen(live?.status || "");
+    }
     const ph = {
       wait: ["A ata vem depois da transcrição", live?.kind === "mic" ? "Clique em “Parar e gerar ata” quando a reunião acabar." : "Ela é gerada assim que a transcrição terminar."],
-      gen: ["Gerando a ata…", "O modelo local está lendo a transcrição. Em reuniões longas isso leva alguns minutos."],
       err: ["Ata não gerada", (live?.error || "Veja o erro acima.") + " A transcrição ficou salva no histórico."],
       empty: ["Nada para resumir", "Nenhuma fala foi reconhecida no áudio."],
       cancel: ["Cancelado", "A transcrição parcial ficou salva no histórico."],
       review: ["Confira quem falou", "Dê o nome de cada pessoa na transcrição e clique em “Salvar e gerar ata”. Se uma fala estiver com a pessoa errada, clique no nome dela para trocar."],
       noata: ["Ainda sem ata", "Escolha o idioma acima e gere a ata desta transcrição."],
     }[placeholder] || ["Ata", ""];
-    const skel = placeholder === "gen" ? `<div class="skel" style="width:100%;max-width:520px;margin:18px auto 0"><i style="width:60%"></i><i></i><i style="width:85%"></i><i style="width:70%"></i></div>` : "";
     const btn = placeholder === "noata" ? `<div style="margin-top:14px"><button class="btn primary" id="genBtn">${icon("i-redo")}Gerar ata</button></div>` : "";
-    el.innerHTML = `<div class="empty-state" style="height:100%"><div><div class="ic">${icon("i-doc")}</div><b>${esc(ph[0])}</b>${esc(ph[1])}${btn}${skel}</div></div>`;
+    el.innerHTML = `<div class="empty-state" style="height:100%"><div><div class="ic">${icon("i-doc")}</div><b>${esc(ph[0])}</b>${esc(ph[1])}${btn}</div></div>`;
     $("#genBtn")?.addEventListener("click", regen);
+    syncBusy();
     return;
   }
   const T = L[a.meta?.idioma] || L["português"];
@@ -1120,7 +1223,8 @@ function renderSpeakers(id, list) {
 }
 function labelSave() {
   const hasAta = view.mode === "hist" ? !!view.data?.ata : !!live?.ata || live?.phase === "ata";
-  const b = $("#spkSave"); if (b) b.textContent = hasAta ? "Salvar nomes" : "Salvar e gerar ata";
+  const later = isBusy() && (view.mode === "hist" || live.queued);  // a ata já está a caminho, ou o app está ocupado com outra
+  const b = $("#spkSave"); if (b) b.textContent = hasAta || later ? "Salvar nomes" : "Salvar e gerar ata";
 }
 $("#spkBox").addEventListener("click", async e => {
   const id = $("#spkBox").dataset.id, p = e.target.closest(".play");

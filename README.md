@@ -192,7 +192,7 @@ Saída em `atas\` ao lado do exe: `*_transcricao.txt`, `*_ata.md`, `*_ata.json`,
    - **listas**: ações, decisões, pendências e próximos passos, cada item com a linha de origem;
    - **conferência**: falas como "eu mando…", "I'll…", "我…", "ainda não…" que não viraram item são perguntadas de novo, uma a uma;
    - **tópicos**: cada frase diz de que linhas da transcrição saiu;
-   - **checagem**: cada frase é conferida com a transcrição. O que ninguém disse sai; o que foi dito em parte é reescrito só com as linhas de origem. Sigla, número ou item das listas que ficou de fora entra;
+   - **checagem**: cada frase é conferida com a transcrição. O que ninguém disse sai; o que foi dito em parte é reescrito só com as linhas de origem. Sigla, número ou item das listas que ficou de fora entra. Fala que nenhuma frase conta é classificada: objetivo da reunião e assunto de trabalho entram, cumprimento e conversa pessoal não;
    - **resumo**: as frases mais importantes dos tópicos já conferidos.
 
    Números, dias da semana, períodos, siglas, dono da tarefa e repetição são decididos por código, não pela LLM. O que foi tirado ou reescrito fica no `meeting_assistant.log`. Se uma etapa falhar, usa o modo simples, de uma chamada só.

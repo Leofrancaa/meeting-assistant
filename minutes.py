@@ -18,6 +18,7 @@ import dates
 from app import CJK_RE, IN_LANG, LABELS, log
 
 NAME = {"português": "português", "English": "English", "中文": "简体中文"}
+GOAL = {"português": "Objetivo da reunião", "English": "Meeting purpose", "中文": "会议目的"}
 LINE_RE = re.compile(r"^\[[\d:]+\]\s*\[[\w-]+\]\s*\[([^\]]+)\]\s*(.*)$")
 
 # quem fala assume algo
@@ -119,6 +120,17 @@ Recebe UMA frase da ata e responde se alguém disse aquilo na reunião.
 - "inventado": ninguém disse aquilo (comentário de importância, consequência, previsão, tarefa ou prazo que não existe)."""
 
 
+def kind_prompt(num):
+    return f"""Você classifica linhas de uma reunião. Transcrição ([quem fala] fala, em português, inglês e chinês):
+{num}
+
+Recebe UMA linha e responde o tipo dela:
+- "objetivo": diz para que serve a reunião ou o que vai ser tratado.
+- "trabalho": fato, problema, número, prazo, plano ou opinião sobre o trabalho.
+- "pessoal": vida pessoal, comida, café, cansaço, clima, outra reunião de quem fala.
+- "conversa": cumprimento, agradecimento, concordância, pergunta, pedido para alguém falar, teste de som."""
+
+
 def title_prompt(lang):
     return f"""Você dá o título da ata de uma reunião em {NAME.get(lang, lang)}. Recebe os assuntos e o resumo.
 - titulo: até 12 palavras, com os 2 ou 3 assuntos principais. Não diga que algo foi resolvido ou aprovado. Sem "reunião", "resumo" nem "ações".
@@ -140,6 +152,7 @@ TOPICS_SCHEMA = _obj({"topicos": {"type": "array", "items": _obj({
     "titulo": _STR, "frases": {"type": "array", "items": _obj({"linhas": _INTS, "texto": _STR})}})}})
 TITLE_SCHEMA = _obj({"titulo": _STR})
 JUDGE_SCHEMA = _obj({"resposta": {"type": "string", "enum": ["dito", "parte", "inventado"]}})
+KIND_SCHEMA = _obj({"tipo": {"type": "string", "enum": ["objetivo", "trabalho", "pessoal", "conversa"]}})
 REWRITE_SCHEMA = _obj({"frase": _STR, "titulo": _STR})
 
 
@@ -195,7 +208,7 @@ def sentences(t):
 
 
 _SCALE = {"mil": 1000, "k": 1000, "thousand": 1000, "千": 1000, "万": 10000, "milhão": 10 ** 6, "milhões": 10 ** 6, "million": 10 ** 6}
-_NUMS = re.compile(r"(?<![A-Za-z\d])(?<![A-Za-z]-)(\d+(?:[.,]\d+)*)\s*(%|％|mil\b|k\b|thousand\b|milh(?:ão|ões)\b|million\b|千|万)?", re.IGNORECASE)
+_NUMS = re.compile(r"(?<![A-Za-z\d])(?<![A-Za-z]-)(\d+(?:[.,]\d+)*)\s*(%|％|mil\b|k\b|thousand\b|milh(?:ão|ões)\b|million\b|千(?![米克瓦帕伏赫卡])|万)?", re.IGNORECASE)
 _DATES = re.compile(r"\d+月\d*[日号]?|\d{1,2}[日号]|\bdias? \d+(?:(?:,| e| a| ou) \d+)*|\b\d+ de [a-zç]+ro\b|\b\d+ de (?:mar[çc]o|abril|maio|junho|julho|agosto)\b|"
                     r"\b(?:" + "|".join(dates.MONTHS["English"]) + r")\b \d+|\b\d+(?:st|nd|rd|th)\b|\b\d{1,2}[:h]\d{0,2}\b|\d+/\d+(?:/\d+)?",
                     re.IGNORECASE)
@@ -580,6 +593,35 @@ class Minutes:
             if told(s) & set(need) and ok(s, [k], ("dito", "parte")):
                 log.info("Ata: incluído %s: %s", say, s)
                 insert(s, title, [k])
+        # fala que nenhuma frase conta: entra se trouxer assunto (conversa fiada e cumprimento, não)
+        seen = {i for t in out for p in t["frases"] if p[0] for i in p[1]}
+        seen |= {i for a in acts for i in a["linhas"]} | {i for v in items.values() for x in v for i in x[1]}
+        groups = []
+        for i, (who, t) in enumerate(rows, first):
+            size = max(len(CJK_RE.findall(t)), len(t.split()))
+            if i in seen or size < 5 or re.search(r"[?？]\s*$", t):
+                continue
+            self.status(self.tag("procurando assunto que ficou de fora"))
+            kind = self.ask(kind_prompt(num), f"{i}. [{who}] {t}", KIND_SCHEMA, lang=False).get("tipo")
+            if kind not in ("objetivo", "trabalho"):
+                continue
+            g = groups[-1] if groups else None
+            if g and g[0] == kind and g[1][-1] == i - 1 and len(g[1]) < 3:
+                g[1].append(i)
+            else:
+                groups.append((kind, [i]))
+        for kind, ls in groups:
+            s, title = self.rewrite(wsys, ls, rows, first)
+            s = self.tidy(s, acts)
+            if not ok(s, ls) or same(s, text(), 0.85):
+                continue
+            log.info("Ata: fala incluída (%s): %s", kind, s)
+            if kind == "trabalho":
+                insert(s, title, ls)
+            elif out and out[0].get("goal"):
+                out[0]["frases"].append([[s], ls])
+            else:
+                out.insert(0, {"titulo": GOAL.get(self.lang, GOAL["português"]), "frases": [[[s], ls]], "goal": True})
 
     # ------------------------------------------------------------------ resumo
     def summary(self, topics, acts, items):
@@ -591,7 +633,7 @@ class Minutes:
         for n, t in enumerate(topics):
             for k, (s, ls) in enumerate(t["frases"]):
                 total += 1
-                score = (k == 0) + 2 * ("%" in s) + bool(nums(s)) + 2 * bool(PROBLEM_RE.search(s))
+                score = 4 * bool(t.get("goal")) + (k == 0) + 2 * ("%" in s) + bool(nums(s)) + 2 * bool(PROBLEM_RE.search(s))
                 dec = about("decisoes", s, ls)
                 score += 4 * dec + 2 * bool(about("pendencias", s, ls) or OPEN_RE.search(s))
                 # tarefa de alguém já está na tabela de ações
