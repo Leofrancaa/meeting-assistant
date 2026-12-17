@@ -155,9 +155,13 @@ Antes de transcrever, o app ouve a gravação inteira para saber quais idiomas f
 
 Se as suas reuniões são sempre num idioma só, deixe só ele em `"languages"` no `config.json` (ex.: `["pt"]`).
 
+### Reunião longa
+
+Com mais de uns 10 minutos de conversa, a ata é feita de outro jeito: o modelo lê fala por fala e separa quem promete, pede ou combina algo de quem só explica ou opina. Ações e decisões saem só das primeiras, então "o teste precisa de uma câmara de 1,5 m" não vira tarefa. Os tópicos são limitados (3 por trecho de ~10 min). Uma hora de reunião leva uns 5 minutos em placa de 4 GB.
+
 ### Transcrição de outro programa
 
-Arraste o `.txt`, `.vtt` ou `.srt` exportado do Teams, Zoom, Meet, tl;dv etc. O app reconhece quem falou e o horário (`0:19 - Nome` com a fala embaixo, `Nome  0:19`, `[0:19] Nome: fala`, `Nome: fala`) e faz a ata como se a reunião tivesse sido gravada aqui.
+Arraste o `.txt`, `.vtt` ou `.srt` exportado do Teams, Zoom, Meet, tl;dv etc. O app reconhece quem falou e o horário (`0:19 - Nome` com a fala embaixo, `Nome  0:19`, `[0:19] Nome: fala`, `Nome: fala`) e faz a ata como se a reunião tivesse sido gravada aqui. Nome que o outro programa ouviu errado se resolve no glossário (ex.: `BYD = Biodia, BioAg, BOEG`) e em **Regerar**.
 
 ### Siglas e termos
 

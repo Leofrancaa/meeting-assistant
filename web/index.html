@@ -957,7 +957,7 @@ const GEN = [
   ["Resumo e título", "escrevendo o resumo"],
 ];
 function genStage(status) {
-  const part = status.match(/trecho (\d+)\/(\d+)/), frase = status.match(/frase (\d+) de (\d+)/);
+  const part = status.match(/trecho (\d+)\/(\d+)/), frase = status.match(/(?:frase|fala) (\d+) de (\d+)/);
   const i = /resumo|traduz|salvos/i.test(status) ? 3 : /conferindo frase|ficou de fora/.test(status) ? 2 : /t[oó]picos/.test(status) ? 1 : 0;
   return {i, part: part ? `Parte ${part[1]} de ${part[2]} da reunião` : "", note: frase ? `${frase[1]}/${frase[2]}` : /traduz/i.test(status) ? "traduzindo" : ""};
 }

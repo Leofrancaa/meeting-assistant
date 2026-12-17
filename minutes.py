@@ -49,6 +49,9 @@ OFFER_RE = re.compile(r"\b(?:podemos|consigo|conseguimos|teremos|faremos|vamos|o
 TALK_RE = re.compile(r"(?:discuti|fala|conversa|alinha|entende|apresenta|trata|negocia|avalia|defini|sabe)r?\b|"
                      r"(?:discuss|talk|align|understand|present|know|negotiate|review|define|address)\b|讨论|谈|了解|介绍|协商|确定", re.IGNORECASE)
 WITH_RE = re.compile(r"\b(?:com|with)\b|\btalk to\b|[与跟和]", re.IGNORECASE)  # "falar com o RH" é tarefa
+# "avaliar se dá para…" não é decisão de ninguém
+STUDY_RE = re.compile(r"(?:avalia|verifica|analis|anális|discuti|estuda|confirma|defini)\w*\b|(?:evaluat|assess|verif|check|discuss|analy|review|confirm|defin)\w*\b|"
+                      r"评估|检查|确认|讨论|分析", re.IGNORECASE)
 PROBLEM_RE = re.compile(
     r"\b(?:problem|falh|perd(?:eu|a)|rejeit|atras|parou|parando|linha parada|queb|erro|defeito|reclam|abaixo d|acima d|risco|"
     r"issue|fail|lost|reject|delay|stopp|broke|error|defect|complain|below|above|risk)|问题|故障|丢失|误判|停线|延迟|低于|高于|报废", re.IGNORECASE)
@@ -91,6 +94,60 @@ Pendências (o que continua em aberto no FIM da reunião): aprovação que não 
 - Junte o mesmo assunto em um item só.
 Próximos passos: só reunião marcada ou etapa futura dita em voz alta (próxima reunião, teste final, implantação) que não esteja nas ações. Se não houver, lista vazia.
 Em "linhas" coloque os números das linhas de onde o item saiu. Escreva em {NAME.get(lang, lang)}, em terceira pessoa, frases curtas. Não invente nada.
+"""
+
+
+def speech_prompt():
+    """Em reunião longa, perguntar da tarefa ("isso é para depois?") não funciona: o modelo diz sim para todo requisito que alguém
+    explica. Perguntar o que a pessoa FAZ na fala separa "a gente precisa de uma câmara de 1,5 m" de "eu posso verificar"."""
+    return """Você classifica UMA fala de reunião (em português, inglês ou chinês). As falas anteriores são só contexto. O que a pessoa faz nesta fala?
+- "promete": diz que ela ou a equipe dela vai fazer, verificar, enviar ou pedir alguma coisa, ou aceita um pedido. Ex.: "eu vejo isso amanhã", "a gente manda os detalhes depois", "posso verificar".
+- "pede": pede que alguém faça uma coisa, ou diz quem vai ficar responsável.
+- "combina": o grupo acerta o que vai ser feito, ou alguém diz que ainda falta fazer uma coisa no projeto. Ex.: "fechado, trocamos no sábado", "só falta calibrar o robô".
+- "descreve": explica como é um teste, um equipamento ou um serviço, e o que ele precisa ter. Ex.: "esse teste consiste em aplicar pressão", "a gente precisa de uma câmara de 1,5 m", "depois vem o ensaio de torque".
+- "opina": dá opinião, diz o que é possível ou difícil, conta o que já fez, tira dúvida.
+- "conduz": toca a própria conversa: pergunta, chama alguém para falar, espera alguém entrar, começa ou termina de apresentar, cumprimenta, agradece. Ex.: "vou compartilhar a tela", "vocês têm a ISO?", "só um minutinho"."""
+
+
+def deals_prompt(lang, nd):
+    return f"""Você fecha as listas de uma ata: ações, decisões, pendências e próximos passos. Recebe só as falas da reunião em que alguém promete, pede ou combina algo, numeradas (por isso os números pulam): número. [quem fala] fala. As falas misturam português, inglês e chinês.
+Ações (trabalho que alguém ficou de fazer DEPOIS da reunião):
+- Cada tarefa uma vez. Se quem fala assume ("eu faço", "deixa comigo", "I'll…", "我来…"), o responsável é quem falou a linha. Se foi combinado fazer algo e ninguém assumiu, o responsável é "{nd}".
+- Não é ação: diagnóstico, opinião, pergunta, concordância.
+- Não é ação: explicação de como um teste, produto ou processo é feito, ou do que ele precisa ("esse teste consiste em…", "a gente precisa de uma câmara de 1,5 m"). Quem explica um requisito não ficou de fazer nada.
+- Não é ação: o que acontece na própria reunião (apresentar, explicar, esperar alguém entrar, compartilhar a tela).
+- prazo: só o dia ou a data que foi dita, sem acrescentar nada; senão "{nd}".
+Decisões (escolha do grupo): só o que foi combinado fazer ou não fazer. Não repita as ações. Requisito explicado por uma pessoa não é decisão.
+Pendências (o que continua em aberto no FIM da reunião): aprovação que não saiu, data não confirmada, material que não chegou, dúvida que ficou sem resposta.
+- Não é pendência: pergunta que foi respondida, problema que já tem ação com dono, dado informado.
+- Junte o mesmo assunto em um item só.
+Próximos passos: só reunião marcada ou etapa futura dita em voz alta (próxima reunião, teste final, implantação) que não esteja nas ações. Se não houver, lista vazia.
+Em "linhas" coloque os números das linhas de onde o item saiu. Escreva em {NAME.get(lang, lang)}, em terceira pessoa, frases curtas. Não invente nada.
+"""
+
+
+def long_topics_prompt(lang, gloss, most):
+    g = f"- Siglas: {gloss}.\n" if gloss else ""
+    return f"""Você escreve os tópicos da ata de uma reunião longa em {NAME.get(lang, lang)}. Recebe um trecho da transcrição, numerada ([quem fala] fala, misturando português, inglês e chinês).
+Faça no máximo {most} tópicos para o trecho inteiro, na ordem da reunião: junte no mesmo tópico tudo que é do mesmo assunto, produto ou sistema. Cada tópico tem:
+- titulo: curto, o assunto (o produto, o sistema ou a questão).
+- frases: 2 a 5 frases corridas, em terceira pessoa, que contam o assunto para quem não estava lá: o que foi pedido ou explicado, com os números, o que a outra parte respondeu, e o que ficou combinado ou em aberto. Em cada frase:
+  - linhas: as linhas da transcrição que ela resume. Uma frase junta várias linhas.
+  - texto: a frase, só com o que foi dito nessas linhas.
+Regras:
+- Ata não é tradução da conversa: pule cumprimento, espera, apresentação de pessoas, pergunta já respondida, "concordo" e "obrigado".
+- Vários itens parecidos (testes, medidas, documentos) entram numa frase só, em lista.
+- Números, medidas, períodos e datas exatamente como na transcrição.
+- O que alguém explicou que é preciso é requisito ("o teste exige…"), não tarefa dessa pessoa.
+- O que ainda vai ser feito fica no futuro. "Não tenho certeza" quer dizer que ficou em aberto.
+- Nada de frase sobre importância, consequência ou previsão que ninguém disse.
+{g}"""
+
+
+def long_summary_prompt(lang):
+    return f"""Você escreve o título e o resumo da ata de uma reunião longa em {NAME.get(lang, lang)}. Recebe os tópicos já conferidos, na ordem da reunião, e as listas de ações, decisões e pendências.
+- resumo: de 4 a 6 frases para quem não estava lá. Comece dizendo entre quem foi a reunião e para quê. Depois os assuntos principais com o que cada lado pediu e respondeu, e termine com o que ficou combinado e o que continua em aberto. Só o que está no texto recebido, sem opinião nem comentário de importância. Não liste todos os testes, medidas ou itens: diga os grupos.
+- titulo: até 12 palavras, os 2 ou 3 assuntos principais, sem "reunião" nem "resumo".
 """
 
 
@@ -177,6 +234,11 @@ def one_lang_prompt(lang):
             "another language and keep the rest, the names, the acronyms and the numbers as they are.")
 
 
+def translate_prompt(lang):
+    name = {"português": "Brazilian Portuguese", "English": "English", "中文": "Simplified Chinese"}.get(lang, lang)
+    return f"Translate the text into {name}. Keep people's names, acronyms and numbers as they are. Answer only with the translation."
+
+
 def title_prompt(lang):
     return f"""Você dá o título da ata de uma reunião em {NAME.get(lang, lang)}. Recebe os assuntos e o resumo.
 - titulo: até 12 palavras, com os 2 ou 3 assuntos principais. Não diga que algo foi resolvido ou aprovado. Sem "reunião", "resumo" nem "ações".
@@ -204,7 +266,16 @@ CHECK_SCHEMA = _obj({"linhas": {"type": "array", "items": _obj({"n": {"type": "i
 TOPICS_SCHEMA = _obj({"topicos": {"type": "array", "items": _obj({
     "titulo": _STR, "frases": {"type": "array", "items": _obj({"linhas": _INTS, "texto": _STR})}})}})
 TITLE_SCHEMA = _obj({"titulo": _STR})
-SUM_SCHEMA = _obj({"titulo": _STR, "resumo": _STR})
+SUM_SCHEMA = _obj({"resumo": _STR, "titulo": _STR})
+
+
+def long_topics_schema(most):
+    return _obj({"topicos": {"type": "array", "maxItems": most, "items": _obj({
+        "titulo": _STR, "frases": {"type": "array", "maxItems": 5, "items": _obj({"linhas": _INTS, "texto": _STR})}})}})
+
+
+SPEECH_SCHEMA = _obj({"resposta": {"type": "string", "enum": ["promete", "pede", "combina", "descreve", "opina", "conduz"]}})
+DEAL = {"promete", "pede", "combina"}
 JUDGE_SCHEMA = _obj({"resposta": {"type": "string", "enum": ["dito", "parte", "inventado"]}})
 TASK_SCHEMA = _obj({"resposta": {"type": "string", "enum": ["depois", "pronto", "conversa"]}})
 TEXT_SCHEMA = _obj({"texto": _STR})
@@ -290,6 +361,21 @@ def nums(t):
     return out
 
 
+_TENS = {"vinte": 20, "trinta": 30, "quarenta": 40, "cinquenta": 50, "sessenta": 60, "setenta": 70, "oitenta": 80, "noventa": 90, "cem": 100,
+         "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90}
+_UNITS = {"um": 1, "uma": 1, "dois": 2, "duas": 2, "três": 3, "quatro": 4, "cinco": 5, "seis": 6, "sete": 7, "oito": 8, "nove": 9,
+          "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9}
+_TENS_RE = re.compile(rf"\b({'|'.join(_TENS)})\b(?:(?: e |[ -])({'|'.join(_UNITS)})\b)?", re.IGNORECASE)
+_HALF_RE = re.compile(rf"\b(\d+|{'|'.join(_UNITS)})\b(?: \w+)? (?:e mei[oa]|and a half)\b", re.IGNORECASE)
+
+
+def spelled(t):
+    """Números ditos por extenso: "trinta quilopascal" -> 30; "um metro e meio" -> 1.5."""
+    out = {str(_TENS[m[1].lower()] + (_UNITS[m[2].lower()] if m[2] else 0)) for m in _TENS_RE.finditer(t)}
+    out |= {str(_TENS[m[1].lower()]) for m in _TENS_RE.finditer(t)}
+    return out | {f"{(int(m[1]) if m[1].isdigit() else _UNITS[m[1].lower()]) + 0.5:g}" for m in _HALF_RE.finditer(t)}
+
+
 ACR_RE = re.compile(r"(?<![A-Za-z0-9])[A-Z]{2,}[A-Z0-9]*(?:-\d+)?(?![A-Za-z0-9])")
 NOT_ACR = {"OK", "AM", "PM", "TV"}
 # "ficou em 82% abaixo da meta de 90%" se lê como 82 pontos abaixo
@@ -340,8 +426,17 @@ class Minutes:
         """rows: [(quem, fala)]; first: número da primeira linha na reunião inteira."""
         last = first + len(rows) - 1
         num = "\n".join(f"{i}. [{w}] {t}" for i, (w, t) in enumerate(rows, first))
-        d = self.ask(lists_prompt(self.lang, self.L["nd"]), "TRANSCRIÇÃO\n" + num, LISTS_SCHEMA)
-        ref = lambda x: [i for i in x.get("linhas") or [] if isinstance(i, int) and first <= i <= last]
+        names = list(dict.fromkeys(w for w, _ in rows))
+        acts, items = self.parse_lists(self.ask(lists_prompt(self.lang, self.L["nd"]), "TRANSCRIÇÃO\n" + num, LISTS_SCHEMA),
+                                       rows, first, set(range(first, last + 1)))
+        self.check(rows, first, num, names, acts, items["pendencias"])
+        acts = self.sift(rows, first, num, acts)
+        items["pendencias"] = [x for x in items["pendencias"] if not self.solved(x[1], rows, first)]
+        return num, acts, items
+
+    def parse_lists(self, d, rows, first, valid):
+        """valid: números das linhas que o modelo recebeu."""
+        ref = lambda x: [i for i in x.get("linhas") or [] if i in valid]
         acts = []
         for x in d.get("acoes") or []:
             if cap(x.get("tarefa")):
@@ -357,10 +452,7 @@ class Minutes:
                  for k in ("decisoes", "pendencias", "proximos_passos")}
         # próximo passo sem linha de origem é invenção
         items["proximos_passos"] = [x for x in items["proximos_passos"] if x[1]]
-        self.check(rows, first, num, names, acts, items["pendencias"])
-        acts = self.sift(rows, first, num, acts)
-        items["pendencias"] = [x for x in items["pendencias"] if not self.solved(x[1], rows, first)]
-        return num, acts, items
+        return acts, items
 
     def sift(self, rows, first, num, acts):
         """Tira da lista o que não é tarefa ("precisamos discutir os valores", "a logística está alinhada"). Só pergunta do que
@@ -375,8 +467,20 @@ class Minutes:
                 if v == "pronto" or (v == "conversa" and TALK_RE.match(a["tarefa"]) and not WITH_RE.search(a["tarefa"])):
                     log.info("Ação tirada (%s): %s | %s", v, a["responsavel"], a["tarefa"])
                     continue
+                if all(self.speech(rows, i - first) == "descreve" for i in a["linhas"]):
+                    log.info("Ação tirada (requisito explicado): %s | %s", a["responsavel"], a["tarefa"])
+                    continue
             out.append(a)
         return out
+
+    def speech(self, rows, k):
+        """O que a pessoa faz na fala k: promete, pede, combina, descreve, opina ou conduz."""
+        who, t = rows[k]
+        before = f"ANTES\n[{rows[k - 1][0]}] {rows[k - 1][1]}\n\n" if k else ""
+        try:
+            return self.ask(speech_prompt(), f"{before}FALA\n[{who}] {t}", SPEECH_SCHEMA, lang=False).get("resposta")
+        except core.BadAnswer:
+            return "opina"
 
     @staticmethod
     def solved(lines, rows, first):
@@ -416,8 +520,8 @@ class Minutes:
     def cited(names, who, text):
         return [w for w in names if w != who and re.search(rf"(?<!\w){re.escape(w)}(?!\w)", text)]
 
-    def check(self, rows, first, num, names, acts, pend):
-        """Procura compromissos e pendências que ficaram de fora."""
+    def check(self, rows, first, num, names, acts, pend, lines=None):
+        """Procura compromissos e pendências que ficaram de fora. lines: as linhas em que alguém já se sabe que assumiu algo."""
         nd = self.L["nd"]
         # ações sem prazo entram de novo: às vezes o prazo está na linha
         done = {i for a in acts for i in a["linhas"] if a["prazo"] != nd}
@@ -426,8 +530,9 @@ class Minutes:
         for i, (who, t) in enumerate(rows, first):
             if len(self.cited(names, who, t)) >= 2:
                 continue  # recapitulação ("o Chen faz…, o David faz…"): já foi dito antes
-            if (i not in done and (COMMIT_RE.search(t) or NEED_RE.search(t))) or (i not in known and OPEN_RE.search(t)):
+            if lines is None and ((i not in done and (COMMIT_RE.search(t) or NEED_RE.search(t))) or (i not in known and OPEN_RE.search(t))):
                 todo.append(i)
+        todo = todo if lines is None else lines
         for k in range(0, len(todo), 12):
             part = todo[k:k + 12]
             ask = "\n".join(f"{i}. [{rows[i - first][0]}] {rows[i - first][1]}" for i in part)
@@ -449,7 +554,7 @@ class Minutes:
                 if task.lower().rstrip(".") in self.undef:
                     continue
                 cited = self.cited(names, who, text) if NEED_RE.search(text) else []
-                owner = who if COMMIT_RE.search(text) else cited[0] if len(cited) == 1 else nd
+                owner = who if lines or COMMIT_RE.search(text) else cited[0] if len(cited) == 1 else nd
                 if owner == nd and (not NEED_RE.search(text) or any(same(task, t, 0.5) for t, _ in pend)):
                     continue  # sem dono e sem "precisa": é só a pendência com outras palavras
                 self.add(acts, {"responsavel": owner, "tarefa": task, "prazo": self.due(x.get("prazo"), [n], rows, first), "linhas": [n]})
@@ -509,7 +614,7 @@ class Minutes:
         """O que a frase diz que não bate com a transcrição, conferido por regra. '' se está tudo certo.
         strict: quem "vai fazer" precisa ter assumido nessas linhas, não só em algum ponto da reunião."""
         raw = " ".join(t for _, t in rows)
-        extra = {n for n in nums(text) - nums(raw) if len(n) > 1 and n not in re.findall(r"\d+", raw)}
+        extra = {n for n in nums(text) - nums(raw) - spelled(raw) if len(n) > 1 and n not in re.findall(r"\d+", raw)}
         if extra:
             return f"número {', '.join(extra)}"
         near = " ".join(rows[i - first][1] for k in lines for i in (k - 1, k, k + 1) if first <= i < first + len(rows))
@@ -529,11 +634,15 @@ class Minutes:
         """Frase que misturou idiomas é reescrita num só."""
         if not text or not mixed(text, self.lang, self.names):
             return text
-        try:
-            new = cap(self.ask(one_lang_prompt(self.lang), text, TEXT_SCHEMA, lang=False).get("texto"))
-        except core.BadAnswer:
-            return text
-        ok = new and not mixed(new, self.lang, self.names) and nums(new) == nums(text)
+        new, ok = "", False
+        for system in (one_lang_prompt(self.lang), translate_prompt(self.lang)):  # frase inteira no outro idioma: às vezes ele só copia
+            try:
+                new = cap(self.ask(system, text, TEXT_SCHEMA, lang=False).get("texto"))
+            except core.BadAnswer:
+                continue
+            ok = new and not mixed(new, self.lang, self.names) and nums(new) == nums(text)
+            if ok:
+                break
         log.info("Ata: idioma misturado %s: %s%s", "corrigido" if ok else "não corrigido", text, f" -> {new}" if ok else "")
         return new if ok else text
 
@@ -562,6 +671,12 @@ class Minutes:
         listed = self.show(acts, items)
         must = [f for f in where if f not in set().union(*self.facts(listed))]
         d = self.ask(topics_prompt(self.lang, gloss, ", ".join(self.written(f) for f in list(where)[:16])), f"TRANSCRIÇÃO\n{num}\n\n{listed}", TOPICS_SCHEMA)
+        out = self.parse_topics(d, first, last, acts)
+        self.verify(out, rows, first, num, acts)
+        self.complete(out, rows, first, num, acts, items, where, must)
+        return self.polish(out)
+
+    def parse_topics(self, d, first, last, acts):
         out = []
         for t in d.get("topicos") or []:
             parts = []
@@ -572,8 +687,9 @@ class Minutes:
             if parts:
                 # causa no título quase sempre é ligação que ninguém fez ("KPI abaixo da meta devido a…")
                 out.append({"titulo": CAUSE_RE.sub("", cap(self.local(t.get("titulo")))), "frases": parts})
-        self.verify(out, rows, first, num, acts)
-        self.complete(out, rows, first, num, acts, items, where, must)
+        return out
+
+    def polish(self, out):
         # a mesma coisa contada duas vezes: fica a primeira
         seen = []
         for t in out:
@@ -789,6 +905,135 @@ class Minutes:
             title = topics[0]["titulo"] if topics else ""
         return title, text
 
+    # ------------------------------------------------------------------ reunião longa
+    def long(self, rows, chunks, gl, tag):
+        """Mais de um trecho (uns 10 min de conversa). As listas saem só das falas em que alguém promete, pede ou combina algo,
+        a reunião inteira de uma vez; os tópicos, trecho a trecho, com um limite por trecho para a ata não virar transcrição."""
+        self.tag = lambda msg: f"Ata: {msg}…"
+        kinds, size = {}, lambda t: max(len(CJK_RE.findall(t)), len(t.split()))
+        for k, (_, t) in enumerate(rows):
+            if k % 5 == 0:
+                self.status(self.tag(f"lendo a fala {k + 1} de {len(rows)}"))
+            kinds[k + 1] = self.speech(rows, k) if size(t) >= 4 else "promete" if COMMIT_RE.search(t) else "conduz"
+        log.info("Ata: falas %s", ", ".join(f"{v} {list(kinds.values()).count(v)}" for v in dict.fromkeys(kinds.values())))
+        pick = set()
+        for i, (who, t) in enumerate(rows, 1):
+            if kinds[i] in DEAL or (kinds[i] != "conduz" and (OPEN_RE.search(t) or DEFER_RE.search(t))):
+                pick |= {i} | ({i - 1} if i > 1 and rows[i - 2][0] != who else set())
+                if kinds[i] == "pede" and i < len(rows) and rows[i][0] != who:
+                    pick.add(i + 1)  # a resposta ao pedido
+        acts, items = [], {"decisoes": [], "pendencias": [], "proximos_passos": []}
+        self.status(self.tag("anotando ações, decisões e pendências"))
+        pick, k = sorted(pick), 0
+        for ch in core.chunk_lines([f"{i}. [{rows[i - 1][0]}] {rows[i - 1][1]}" for i in pick], self.cfg["chunk_tokens"]):
+            part, k = pick[k:k + len(ch)], k + len(ch)
+            for a, it in core.by_parts(part, lambda ls: [self.deals(rows, ls, kinds)]):
+                for x in a:
+                    self.add(acts, x, quiet=True)
+                for f, v in it.items():
+                    items[f] += [x for x in v if not any(same(x[0], y[0]) for y in items[f])]
+        most = 4 if len(chunks) == 2 else 3 if len(chunks) <= 6 else 2
+        topics = []
+        for i, (first, part) in enumerate(chunks, 1):
+            self.tag = lambda msg, i=i: tag(i, msg)
+
+            def read(ls):
+                part, first = [r for _, r in ls], ls[0][0]
+                self.status(self.tag("escrevendo os tópicos"))
+                num = "\n".join(f"{i}. [{w}] {t}" for i, (w, t) in ls)
+                d = self.ask(long_topics_prompt(self.lang, gl.for_llm(num), most), "TRANSCRIÇÃO\n" + num, long_topics_schema(most))
+                out = self.parse_topics(d, first, first + len(part) - 1, acts)
+                self.trim(out, part, first, num, acts)
+                return self.polish(out)
+            for t in core.by_parts(list(enumerate(part, first)), read):
+                old = next((o for o in topics if same_title(o["titulo"], t["titulo"])), None)
+                if old:  # o assunto voltou mais tarde: continua no mesmo tópico
+                    old["frases"] += [x for x in t["frases"] if not any(same(x[0], o[0], 0.85) for o in old["frases"])]
+                else:
+                    topics.append(t)
+        return acts, items, topics
+
+    def deals(self, rows, ls, kinds):
+        """Ações, decisões e pendências a partir das falas escolhidas (ls), cada uma com prova: uma fala em que alguém assume ou combina."""
+        num, nd = "\n".join(f"{i}. [{rows[i - 1][0]}] {rows[i - 1][1]}" for i in ls), self.L["nd"]
+        acts, items = self.parse_lists(self.ask(deals_prompt(self.lang, nd), "TRANSCRIÇÃO\n" + num, LISTS_SCHEMA), rows, 1, set(ls))
+        # com muitas linhas citadas, uma só não prova nada
+        proof = lambda x: bool(x) and sum(kinds[i] in DEAL for i in x) >= max(1, len(x) / 3)
+        own = lambda x: any(kinds[i] == "promete" or COMMIT_RE.search(rows[i - 1][1]) for i in x)
+        good = []
+        for a in acts:
+            why = "" if proof(a["linhas"]) else "ninguém assumiu"
+            if not why and a["prazo"] == nd:
+                v = self.ask(task_prompt(num), "TAREFA: " + a["tarefa"], TASK_SCHEMA, lang=False).get("resposta")
+                why = v if v == "pronto" or (v == "conversa" and not own(a["linhas"]) and not WITH_RE.search(a["tarefa"])) else ""
+            if why:
+                log.info("Ação tirada (%s): %s | %s | linhas %s", why, a["responsavel"], a["tarefa"], a["linhas"])
+            else:
+                good.append(a)
+        used = {i for a in good for i in a["linhas"]} | {i for v in items.values() for x in v for i in x[1]}
+        miss = [i for i in ls if i not in used and kinds[i] in DEAL and own([i]) and not re.search(r"[?？]\s*$", rows[i - 1][1])]
+        self.check(rows, 1, num, list(dict.fromkeys(w for w, _ in rows)), good, items["pendencias"], miss)
+        told = judge_prompt(num)
+        out = {}
+        for f, v in items.items():
+            keep = []
+            for t, x in v:
+                why = ""
+                if any(same(t, a["tarefa"], 0.6) for a in good):
+                    why = "já é ação"
+                elif f == "decisoes" and (STUDY_RE.match(t) or not proof(x)):
+                    why = "não é decisão"
+                elif f == "pendencias" and self.solved(x, rows, 1):
+                    why = "respondida"
+                else:
+                    say = self.judge(told, t)
+                    why = say if say == "inventado" or (f == "proximos_passos" and say != "dito") else ""
+                if why:
+                    log.info("Item tirado (%s, %s): %s", f, why, t)
+                else:
+                    keep.append((t, x))
+            out[f] = keep
+        return good, out
+
+    def trim(self, out, rows, first, num, acts):
+        """Tira o que ninguém disse e a frase com número ou dia errado. Aqui não reescreve: cada frase já junta muitas falas."""
+        jsys, n, tot = judge_prompt(num), 0, sum(len(p[0]) for t in out for p in t["frases"])
+        for t in out:
+            for part in t["frases"]:
+                keep = []
+                for s in part[0]:
+                    n += 1
+                    self.status(self.tag(f"conferindo frase {n} de {tot}"))
+                    if self.judge(jsys, s) == "inventado":
+                        log.info("Ata: tirada a frase que ninguém disse: %s", s)
+                        continue
+                    err = self.wrong(s, part[1], rows, first, acts)
+                    s = s if not err or "assumiu" in err else self.mend(s, part[1], rows, first, acts)
+                    if s:
+                        keep.append(s)
+                part[0] = keep
+
+    def long_summary(self, topics, acts, items):
+        """Resumo escrito a partir dos tópicos e listas já conferidos, com cada frase checada contra eles."""
+        sep = "" if self.lang == "中文" else " "
+        body = lambda most: "\n".join(f"## {t['titulo']}\n" + sep.join(s for s, _ in t["frases"][:most]) for t in topics)
+        src = next((b for b in map(body, (99, 3, 2)) if core.est_tokens(b) < 4500), body(1)[:15000]) + "\n\n" + self.show(acts, items)
+        try:
+            d = self.ask(long_summary_prompt(self.lang), src, SUM_SCHEMA)
+            says = [(s, self.judge(judge_prompt(src), s)) for s in sentences(self.tidy(d.get("resumo"), acts))]
+        except core.BadAnswer as e:
+            log.warning("Ata: resumo geral falhou: %s", e)
+            return self.summary(topics, acts, items)
+        known = nums(src)
+        good = [s for s, v in says if v != "inventado" and not {n for n in nums(s) - known if len(n) > 1}]
+        for s, v in says:
+            if s not in good:
+                log.info("Ata: tirada do resumo: %s", s)
+        title = cap(d.get("titulo")).rstrip(".。")
+        if len(good) < 2:
+            return self.summary(topics, acts, items)
+        return title or topics[0]["titulo"], sep.join(self.one_lang(s) for s in good)
+
     def show(self, acts, items):
         out = ["AÇÕES (ainda vão ser feitas)"] + [f"- {a['responsavel']} | {a['tarefa']} | {a['prazo']}" for a in acts]
         out += ["DECISÕES"] + [f"- {t}" for t, _ in items["decisoes"]]
@@ -809,6 +1054,9 @@ class Minutes:
         self.shown = {}
         self.terms = {self.local(t) for t, _ in gl.terms if not CJK_RE.search(t) and re.search(r"[A-Z]", t)}
         acts, items, topics = [], {"decisoes": [], "pendencias": [], "proximos_passos": []}, []
+        if tot > 1:
+            acts, items, topics = self.long(rows, chunks, gl, tag)
+            chunks = []
         for i, (first, part) in enumerate(chunks, 1):
             self.tag = lambda msg, i=i: tag(i, msg)
 
@@ -819,12 +1067,7 @@ class Minutes:
                 self.status(tag(i, "escrevendo os tópicos"))
                 return [(self.topics(part, first, num, a, it, gl.for_llm(num)), a, it)]
             for tp, a, it in core.by_parts(list(enumerate(part, first)), read):
-                for t in tp:
-                    old = next((o for o in topics if same_title(o["titulo"], t["titulo"])), None)
-                    if old:  # o assunto voltou mais tarde: continua no mesmo tópico
-                        old["frases"] += [x for x in t["frases"] if not any(same(x[0], o[0], 0.85) for o in old["frases"])]
-                    else:
-                        topics.append(t)
+                topics += tp
                 for x in a:
                     self.add(acts, x, quiet=True)
                 for k, v in it.items():
@@ -835,9 +1078,9 @@ class Minutes:
             a["tarefa"] = self.one_lang(a["tarefa"])
         items = {k: [(self.one_lang(t), ls) for t, ls in v] for k, v in items.items()}
         self.status("Ata: escrevendo o resumo…")
-        title, summary = self.summary(topics, acts, items)
+        title, summary = self.long_summary(topics, acts, items) if tot > 1 else self.summary(topics, acts, items)
         topics = [{"titulo": t["titulo"], "resumo": ("" if self.lang == "中文" else " ").join(s for s, _ in t["frases"])} for t in topics]
-        known = [a["tarefa"] for a in acts] + [t for t, _ in items["pendencias"]]
+        known = [a["tarefa"] for a in acts] + [t for t, _ in items["pendencias"]] + ([t for t, _ in items["decisoes"]] if tot > 1 else [])
         vocab = " ".join([t for _, t in rows] + [t["resumo"] for t in topics])
         spell = (lambda t: accents(self.local(t), vocab)) if self.lang == "português" else self.local
         fix = lambda x: core.map_text(x, spell)

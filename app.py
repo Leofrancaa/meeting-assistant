@@ -1421,7 +1421,9 @@ def chunk_lines(lines, budget):
 
 def generate_ata(lines, cfg, lang, status):
     """Extrai por trecho e junta, respeitando o contexto do modelo."""
-    lines = [gloss_dates(ln, lang) for ln in lines]
+    terms = glossary.load(APP_DIR)
+    heard = lambda m: m[1] + terms.fix(m[2])  # termo posto no glossário depois da gravação, ou transcrição de outro programa
+    lines = [gloss_dates(re.sub(r"^((?:\[[^\]]*\]\s*)*)(.*)$", heard, ln), lang) for ln in lines]
     end = "\n\n" + IN_LANG.get(lang, IN_LANG["português"])
 
     def done(ata):
@@ -1433,7 +1435,7 @@ def generate_ata(lines, cfg, lang, status):
     if not chunks:
         raise LLMError("Transcrição vazia.")
     spk = any(SPK_LINE_RE.match(ln) for ln in lines)
-    gloss = glossary.load(APP_DIR).for_llm("\n".join(lines))
+    gloss = terms.for_llm("\n".join(lines))
     try:
         if spk:
             try:
