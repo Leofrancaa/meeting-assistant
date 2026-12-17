@@ -666,6 +666,7 @@ function showLive() {
 }
 
 async function openHist(id) {
+  if (isBusy() && live.id === id) return showLive();  // ainda em andamento: a tela ao vivo mostra o progresso e recebe a ata
   if (!leaveEdit()) return;
   let m;
   try { m = await req("/api/meetings/" + encodeURIComponent(id)) } catch (e) { return toast(e.message, true) }
@@ -1105,8 +1106,8 @@ function renderSpeakers(id, list) {
   player.pause();
   box.classList.toggle("hidden", !list?.length);
   if (!list?.length) { box.innerHTML = ""; return }
-  const unnamed = list.filter(s => !s.name).length;
-  box.innerHTML = `<div class="spk-h"><b>${list.length === 1 ? "1 pessoa" : list.length + " pessoas"} na conversa</b>${
+  const unnamed = list.filter(s => !s.name).length, people = new Set(list.map(s => s.name || s.id)).size;
+  box.innerHTML = `<div class="spk-h"><b>${people === 1 ? "1 pessoa" : people + " pessoas"} na conversa</b>${
       unnamed ? "Ouça o trecho e dê o nome. Nomes iguais viram uma pessoa só. Fala com a pessoa errada? Clique no nome dela na transcrição." : ""}</div>` +
     list.map(s => `<div class="spk-row">${avatar(s.name || s.label, false, s.name ? "" : String(s.id))}
       <button class="play" ${s.can_remember ? "" : "disabled"} data-n="${s.id}" title="Ouvir um trecho" aria-label="Ouvir ${esc(s.label)}">▶</button>
@@ -1134,9 +1135,10 @@ $("#spkBox").addEventListener("click", async e => {
   const names = {}; document.querySelectorAll("#spkBox .inp").forEach(i => names[i.dataset.id] = i.value);
   e.target.disabled = true;
   try {
-    const r = await post(`/api/meetings/${encodeURIComponent(id)}/speakers`, {names, remember: $("#spkRemember").checked});
+    const r = await post(`/api/meetings/${encodeURIComponent(id)}/speakers`, {names, remember: $("#spkRemember").checked, lang});
     loadVoices(); loadHistory();
     if (r.generating) { toast("Nomes salvos. A ata já vai sair com eles."); return }
+    if (r.queued) { toast("Nomes salvos. A ata começa sozinha quando a revisão do texto terminar."); if (view.mode !== "live") showLive(); return }
     await openHist(id);
     if (!r.ata) { if (r.busy) toast("Nomes salvos. Gere a ata quando o processamento atual terminar."); else regen() }
     else if (r.edited) toast("Nomes trocados. O que você editou na ata foi mantido.");

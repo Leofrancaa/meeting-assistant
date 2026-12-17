@@ -127,6 +127,7 @@ class Runner:
         self.model_dir = os.path.join(core.APP_DIR, "models", "diarizacao")
         self.names_lock = threading.Lock()  # dar nomes x gravar a ata
         self.ata_mid = None  # reunião cuja ata está sendo gerada
+        self.go = {}  # id -> idioma: "Salvar e gerar ata" clicado antes de a transcrição terminar de ser revisada
         self.when = {}  # id -> quando a reunião aconteceu (começo da gravação ou data do arquivo)
         self.voices = diarize.Voices(os.path.join(core.APP_DIR, "vozes.json"))
 
@@ -137,6 +138,7 @@ class Runner:
                 raise HTTPException(409, "Já existe um processamento em andamento.")
             self.busy = True
         self.cancel.clear()
+        self.go.clear()
         self.bus.publish({"type": "reset", "job": {
             "kind": kind, "fonte": fonte, "phase": "starting", "status": "Iniciando…",
             "started_at": datetime.datetime.now().isoformat(timespec="seconds")}})
@@ -343,10 +345,14 @@ class Runner:
         except (OSError, ValueError):
             return None
 
-    def rename(self, mid, names, remember):
+    def rename(self, mid, names, remember, lang=None):
         """names: {id: nome}. Atualiza transcrição e ata. Devolve True se a ata precisa ser regerada."""
         with self.names_lock:
-            return self._rename(mid, names, remember)
+            regen = self._rename(mid, names, remember)
+            st = self.bus.state
+            if lang and self.busy and st["id"] == mid and st["phase"] == "speakers":
+                self.go[mid] = lang  # review_or_finish segue direto para a ata
+            return regen
 
     def _rename(self, mid, names, remember):
         data = self._load_speakers(mid)
@@ -671,13 +677,22 @@ class Runner:
     def review_or_finish(self, mid, lines, lang, fonte, dur):
         """Com gente sem nome, para aqui: a ata sai melhor com os nomes certos. "Gerar ata" continua."""
         lines = self._polish_zh(mid, lines)
-        data = self._load_speakers(mid) if self.cfg.get("review_speakers", True) else None
-        if lines and data and any(not sp["name"] for sp in data["speakers"]):
+
+        def ask():
+            data = self._load_speakers(mid) or {"speakers": []}
+            return bool(lines) and mid not in self.go and any(not sp["name"] for sp in data["speakers"])
+        if self.cfg.get("review_speakers", True) and ask():
             core.unload_llm(self.cfg)  # pode demorar até gerar a ata; devolve a VRAM
-            self.bus.status("Confira quem falou e gere a ata. A transcrição já está salva.")
-            self.bus.phase("review")
-            return
-        self.finish(mid, lines, lang, fonte, dur)
+            with self.names_lock:  # os nomes podem ter sido salvos enquanto isso
+                if ask():
+                    self.bus.status("Confira quem falou e gere a ata. A transcrição já está salva.")
+                    self.bus.phase("review")
+                    return
+        with self.names_lock:
+            data = self._load_speakers(mid)
+            if lines and data:
+                lines = self._lines(data)  # com os nomes salvos durante a revisão
+        self.finish(mid, lines, self.go.get(mid, lang), fonte, dur)
 
     def _polish_zh(self, mid, lines):
         """Corrige homófonos nas falas em chinês (超市 -> 超时). Opcional: qualquer falha mantém o original."""
@@ -1055,9 +1070,11 @@ async def name_speakers(mid: str, request: Request):
     names = body.get("names")
     if not isinstance(names, dict):
         raise HTTPException(400, "Nomes inválidos.")
-    regen = await asyncio.to_thread(runner.rename, mid, names, bool(body.get("remember")))
+    lang = lang_ok(body["lang"]) if body.get("lang") else None
+    regen = await asyncio.to_thread(runner.rename, mid, names, bool(body.get("remember")), lang)
     m = runner.meeting(mid)
-    return {**m, "edited": bool(m["ata"] and m["ata"]["meta"].get("editada")), "regen": regen, "generating": runner.ata_mid == mid, "busy": runner.busy}
+    return {**m, "edited": bool(m["ata"] and m["ata"]["meta"].get("editada")), "regen": regen,
+            "generating": runner.ata_mid == mid, "queued": runner.busy and mid in runner.go, "busy": runner.busy}
 
 
 @api.post("/api/meetings/{mid}/line")
