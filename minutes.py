@@ -70,6 +70,18 @@ OFFERED_RE = re.compile(r"\bse vocês? (?:quer|precis|tiver|quis)|\bse (?:for )?
 # oferta de modelo de documento ("a gente manda o nosso modelo de NDA") e o outro lado dizendo que usa o próprio
 DOC_RE = re.compile(r"\b(?:modelo|model|template|minuta|draft|form|formulário|contrato|NDA|NDE|termo)s?\b|模板|合同|保密协议", re.IGNORECASE)
 OWN_RE = re.compile(r"\b(?:próprio|própria|nosso próprio|nossa própria|our own|we have (?:our|one)|ours)\b|我们自己的|我们有自己", re.IGNORECASE)
+# "confirmou", "já existe": a ata não pode chamar de certo o que a pessoa disse que vai ver
+CONFIRMED_RE = re.compile(r"(?<!be )(?<!to )(?<!not )\bconfirm(?:s|ed)\b(?! (?:whether|if|with)\b)|\bconfirm(?:a|ou|aram)\b(?! se\b| com\b)|\bguarantee[sd]?\b|\bgarant(?:e|iu|em)\b|"
+                          r"\balready (?:available|in place|exists?|has|have)\b|\bfully capable\b|\bjá (?:tem|têm|possui|existe|está disponível|dispõe)\b|确认了|已确认|已经(?:有|具备)", re.IGNORECASE)
+# pedaço de frase que fala da própria reunião (atraso, agenda, desculpas), não do assunto
+META_RE = re.compile(r"\b(?:delay in (?:his|her|their) arrival|arriv(?:ed|ing|al) (?:a (?:bit|little) )?late|came late|chegou (?:um pouco )?atrasad|cheg(?:ada|ou) atrasad|"
+                     r"(?:scheduled|marcada|agendada|organized) (?:very |muito )?(?:last[- ]minute|at short notice|em cima da hora|na última hora)|last[- ]minute|em cima da hora|short notice|"
+                     r"only (?:two|three|a few|\d) (?:representatives|people|participants)|apenas (?:dois|duas|três|\d) (?:representantes|pessoas)|"
+                     r"apologi[sz]e[sd]? for|pediu desculpas|engaged in the (?:discussion|meeting|call)|joined the (?:meeting|call)|entrou na (?:reunião|chamada)|"
+                     r"thank(?:s|ed)? (?:everyone|all|the team|for the (?:invitation|opportunity))|agradece\w* (?:a todos|o convite|pela oportunidade)|"
+                     r"impractical to list|share (?:his|her|their|the) screen|compartilh\w+ a tela)|迟到|临时安排", re.IGNORECASE)
+META_SEP = re.compile(r"(,\s+(?:and\s+|but\s+|e\s+|mas\s+)?|\s+(?:and|but|e|mas)\s+(?=(?:also\s+)?(?:\w+s|that|que|diz|afirma|explica|menciona|observa)\b))", re.IGNORECASE)
+COND_RE = re.compile(r"\b(?:depois d[eoa]s?|após|assim que|logo que|quando|uma vez que|after|once|upon|as soon as|when)\b|之后|以后|后再|收到后", re.IGNORECASE)
 DECIDE_RE = re.compile(r"\b(?:decis|decid)|决定|决策|议定", re.IGNORECASE)
 # frase de ata é em terceira pessoa: "I would like to start…" é a fala copiada
 FIRST_RE = re.compile(r"\b(?:I|I'm|I'll|I've|my|me|we|we're|we'll|our|us)\b|(?i:\b(?:eu|meu|minha|nosso|nossa|a gente)\b)|我(?![方司])")
@@ -153,7 +165,19 @@ def duty_prompt(lang, nd):
     return f"""Você tira tarefas de uma reunião, uma fala por vez. Recebe um pedaço da transcrição ([quem fala] fala) e a FALA a analisar. Só interessa o trabalho que fica para DEPOIS da reunião e que aparece na FALA.
 - tarefa: frase curta em {NAME.get(lang, lang)}, começando por verbo, que se entenda sozinha e diga o objeto (qual documento, qual teste, quais dados). "Isso" e "detalhes" não bastam: olhe o TRECHO e diga o quê. Se na FALA ninguém ficou de fazer nada depois da reunião (pergunta, opinião, explicação, requisito, possibilidade como "teria que", "seria bom", "podia", ou algo feito ali na hora, como apresentar, explicar, esperar, escrever no chat), "".
 - quem: quem vai fazer. "eu vou" e "a gente vai" = quem fala. "você", "vocês mandam" = a outra pessoa, não quem fala. Se a FALA passa a tarefa para alguém pelo nome, essa pessoa. Se não dá para saber, "{nd}".
-- prazo: só se foi dito na FALA; senão "{nd}"."""
+- prazo: o dia ou a data dita na FALA, ou a condição dita para fazer ("depois do NDA assinado", "quando receber a lista"); senão "{nd}"."""
+
+
+def status_prompt():
+    return """Recebe FALAS de uma reunião e uma FRASE da ata escrita a partir delas. A frase diz que algo está confirmado ou já existe. O que as FALAS dizem sobre isso?
+- "certo": quem responde disse que tem, que já existe ou que faz, sem dúvida.
+- "possível": disse que dá para fazer, que acha que consegue, ou que teria que construir, adaptar ou comprar algo.
+- "verificar": disse que não tem certeza, que precisa ver, perguntar a alguém ou confirmar depois."""
+
+
+def hedge_prompt(lang):
+    return f"""Recebe FALAS de uma reunião e uma FRASE da ata em {NAME.get(lang, lang)} que exagerou: diz que algo foi confirmado ou já existe, mas nas falas isso é só possível ou ainda vai ser verificado.
+Reescreva a FRASE em {NAME.get(lang, lang)} dizendo o que as falas dizem: "é possível", "pode ser adaptado", "precisa ser verificado", "ainda não foi confirmado". Mantenha quem disse, os números e o resto da frase. Não acrescente nada."""
 
 
 def sort_prompt():
@@ -381,6 +405,7 @@ def long_topics_schema(most):
 SPEECH_SCHEMA = _obj({"resposta": {"type": "string", "enum": ["promete", "pede", "combina", "descreve", "opina", "conduz"]}})
 DEAL = {"promete", "pede", "combina"}
 SORT_SCHEMA = _obj({"resposta": {"type": "string", "enum": ["trabalho", "conversa", "vaga"]}})
+STATUS_SCHEMA = _obj({"resposta": {"type": "string", "enum": ["certo", "possível", "verificar"]}})
 VOW_SCHEMA = _obj({"resposta": {"type": "string", "enum": ["assumiu", "foi pedido", "não"]}})
 HOLDER_SCHEMA = _obj({"resposta": {"type": "string", "enum": ["ela", "outra"]}})
 SETTLED_SCHEMA = _obj({"resposta": {"type": "string", "enum": ["combinado", "possível", "proposto"]}})
@@ -618,10 +643,16 @@ class Minutes:
         return done
 
     def due(self, text, lines, rows, first):
-        """Prazo só com dia que foi dito: "amanhã (segunda-feira)" perde o parêntese inventado, "até quinta" volta a ser sexta."""
+        """Prazo só com dia que foi dito: "amanhã (segunda-feira)" perde o parêntese inventado, "até quinta" volta a ser sexta.
+        Condição ("depois do NDA assinado") só se a fala tem uma."""
         text, raw = self.val(text), " ".join(t for _, t in rows)
         if text == self.L["nd"]:
             return text
+        if COND_RE.search(text) and not re.search(r"\d", text) and not dates.weekdays(text):
+            if lines and any(COND_RE.search(rows[i - first][1]) for i in lines):
+                return text
+            log.info("Prazo que ninguém disse: %s", text)
+            return self.L["nd"]
         said = set().union(*(dates.weekdays(rows[i - first][1]) for i in lines)) if lines else dates.weekdays(raw)
         extra = lambda t: dates.weekdays(t) - said
         if extra(text):
@@ -742,7 +773,7 @@ class Minutes:
         # "twenty eight days" virou "eight days": a dezena caiu
         cut = {u for u in loose(text) - loose(raw) if u != "1" and any(len(n) == 2 and n.endswith(u) for n in digits | spelled(raw))}
         if cut:
-            return f"número {', '.join(cut)}"
+            return f"dezena {', '.join(cut)}"
         near = " ".join(rows[i - first][1] for k in lines for i in (k - 1, k, k + 1) if first <= i < first + len(rows))
         near += " ".join(a["prazo"] for a in acts if set(a["linhas"]) & set(lines))
         if lines and dates.weekdays(text) - dates.weekdays(near):
@@ -890,6 +921,16 @@ class Minutes:
     def mend(self, s, lines, rows, first, acts):
         """Última tentativa, por regra: troca o dia da semana pelo único que foi dito; número errado derruba a frase."""
         err = self.wrong(s, lines, rows, first, acts)
+        if err.startswith("dezena"):  # "eight days" de "twenty eight days": volta o 28, se só um número das falas termina assim
+            raw = " ".join(rows[i - first][1] for i in lines if first <= i < first + len(rows))
+            for u in err[7:].split(", "):
+                full = {n for n in spelled(raw) | set(re.findall(r"\d+", raw)) if len(n) == 2 and n.endswith(u)}
+                word = [w for w, v in _UNITS.items() if str(v) == u]
+                if len(full) == 1:
+                    s = re.sub(rf"(?<![\w.,]){'|'.join([u, *word])}(?![\w.,%])", full.pop(), s, count=1, flags=re.IGNORECASE)
+            fixed = s if not self.wrong(s, lines, rows, first, acts) else ""
+            log.info("Ata: %s: %s", "dezena que faltava posta de volta" if fixed else "tirada a frase com a dezena errada", s)
+            return fixed
         if err == "dia da semana":
             said = set().union(*(dates.weekdays(rows[i - first][1]) for i in lines))
             odd = dates.weekdays(s) - said
@@ -1262,6 +1303,10 @@ class Minutes:
                     if first_person(s):
                         log.info("Ata: tirada a frase em primeira pessoa (fala copiada): %s", s)
                         continue
+                    if META_RE.search(s):
+                        s = self.unmeta(s)
+                        if not s:
+                            continue
                     if self.judge(jsys, s) == "inventado":
                         log.info("Ata: tirada a frase que ninguém disse: %s", s)
                         continue
@@ -1272,9 +1317,44 @@ class Minutes:
                             log.info("Ata: tirado da frase o %s: %s", err, s)
                             s, err = short, ""
                     s = s if not err or "assumiu" in err else self.mend(s, part[1], rows, first, acts)
+                    if s and CONFIRMED_RE.search(s):
+                        s = self.hedge(s, "\n".join(f"[{rows[i - first][0]}] {rows[i - first][1]}" for i in part[1] if first <= i < first + len(rows)))
                     if s:
                         keep.append(s)
                 part[0] = keep
+
+    def unmeta(self, s):
+        """Tira da frase o pedaço que fala da própria reunião ("chegou atrasado e disse que as bancadas…").
+        Por regra: o modelo pequeno devolvia a frase igual. Se sobra menos da metade, a frase toda era sobre a reunião."""
+        parts = re.split(META_SEP, s)
+        keep = [(parts[k - 1] if k else "", p) for k, p in enumerate(parts) if k % 2 == 0 and p and not META_RE.search(p)]
+        if len(keep) == (len(parts) + 1) // 2:
+            return s
+        new = "".join(sep + p for sep, p in keep).strip(" ,") if keep else ""
+        if keep and keep[0][1] != parts[0]:  # caiu o começo: volta quem falou ("Albino Leiroz" + "states that…")
+            new = re.sub(r"^(?:and|but|e|mas|that|que)\s+", "", keep[0][1].strip()) + "".join(sep + p for sep, p in keep[1:])
+            who = next((n for n in sorted(self.names, key=len, reverse=True) if s.startswith(n)), "")
+            new = f"{who} {new}" if who and not new.startswith(who) else new
+        new = cap(new.rstrip(" ,.;") + "." if new else "")
+        if len(new) < 0.5 * len(s):
+            new = ""
+        log.info("Ata: %s: %s%s", "tirada a parte sobre a reunião" if new else "tirada a frase sobre a reunião", s, f" -> {new}" if new else "")
+        return new
+
+    def hedge(self, s, said):
+        """"X confirmou" só fica se a fala confirma; senão a frase diz que é possível ou que falta verificar."""
+        if not said:
+            return s
+        try:
+            v = self.ask(status_prompt(), f"FALAS\n{said}\n\nFRASE: {s}", STATUS_SCHEMA, lang=False).get("resposta")
+            if v in (None, "certo"):
+                return s
+            new = cap(self.ask(hedge_prompt(self.lang), f"FALAS\n{said}\n\nFRASE: {s}", TEXT_SCHEMA).get("texto")).strip()
+        except core.BadAnswer:
+            return s
+        ok = new and len(CONFIRMED_RE.findall(new)) < len(CONFIRMED_RE.findall(s)) and nums(new) <= nums(s) and len(new) < 1.5 * len(s)
+        log.info("Ata: frase dizia confirmado, mas é %s (%s): %s%s", v, "reescrita" if ok else "mantida", s, f" -> {new}" if ok else "")
+        return new if ok else s
 
     def long_summary(self, topics, acts, items):
         """Resumo escrito a partir dos tópicos e listas já conferidos, com cada frase checada contra eles."""
@@ -1289,6 +1369,8 @@ class Minutes:
             log.warning("Ata: resumo geral falhou: %s", e)
             return self.summary(topics, acts, items)
         known = nums(src)
+        topics_text = "\n".join(s for t in topics for s, _ in t["frases"])
+        says = [(self.hedge(s, topics_text) if CONFIRMED_RE.search(s) else s, v) for s, v in says]
         good = [s for s, v in says if v != "inventado" and not {n for n in nums(s) - known if len(n) > 1}
                 and (items["decisoes"] or not DECIDE_RE.search(s))]  # "Key decisions include…" sem decisão nenhuma
         for s, v in says:
