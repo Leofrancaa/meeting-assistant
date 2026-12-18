@@ -79,7 +79,7 @@ META_RE = re.compile(r"\b(?:delay in (?:his|her|their) arrival|arriv(?:ed|ing|al
                      r"only (?:two|three|a few|\d) (?:representatives|people|participants)|apenas (?:dois|duas|três|\d) (?:representantes|pessoas)|"
                      r"apologi[sz]e[sd]? for|pediu desculpas|engaged in the (?:discussion|meeting|call)|joined the (?:meeting|call)|entrou na (?:reunião|chamada)|"
                      r"thank(?:s|ed)? (?:everyone|all|the team|for the (?:invitation|opportunity))|agradece\w* (?:a todos|o convite|pela oportunidade)|"
-                     r"impractical to list|share (?:his|her|their|the) screen|compartilh\w+ a tela)|迟到|临时安排", re.IGNORECASE)
+                     r"impractical to list|share (?:his|her|their|the) screen|compartilh\w+ a tela|entr(?:ei|ou) atrasad)|迟到|临时安排", re.IGNORECASE)
 META_SEP = re.compile(r"(,\s+(?:and\s+|but\s+|e\s+|mas\s+)?|\s+(?:and|but|e|mas)\s+(?=(?:also\s+)?(?:\w+s|that|que|diz|afirma|explica|menciona|observa)\b))", re.IGNORECASE)
 COND_RE = re.compile(r"\b(?:depois d[eoa]s?|após|assim que|logo que|quando|uma vez que|after|once|upon|as soon as|when)\b|之后|以后|后再|收到后", re.IGNORECASE)
 DECIDE_RE = re.compile(r"\b(?:decis|decid)|决定|决策|议定", re.IGNORECASE)
@@ -91,6 +91,19 @@ ROMAN_RE = re.compile(r"(?:Phase|Type|Class|Category|Stage|Level|Grade|Tier|Part
 def first_person(s):
     """A frase fala em primeira pessoa? ("Class I" e "Fase I" não contam)"""
     return any(m[0] != "I" or not ROMAN_RE.search(s[:m.start()]) for m in FIRST_RE.finditer(s))
+# pergunta aberta ("Qual é a estratégia? Vocês vão usar um parceiro ou fazer internamente?") não é compromisso
+WH_RE = re.compile(r"^\W*(?:(?:e|mas|então|ok|tá|bom|agora),?\s+)?(?:qual|quais|como|quando|onde|por ?que|o que|quem|quanto|what|which|how|when|where|why|who)\b[^.!?。！？]*[?？]|^\W*(?:请问|什么|怎么|哪)[^。！？]*[?？]", re.IGNORECASE)
+# hipótese ("se você falar assim, vou começar a produzir amanhã"; "se tiver um material melhor… nós vamos mandar para a China")
+HYPO_RE = re.compile(r"(?:^|[,.;:]\s*|\b(?:e|mas|então|aí|and|but|so)\s+)(?:se|caso|supondo|if|suppose|imagine)\b|(?:^|[，,。])如果", re.IGNORECASE)
+# tarefa sem objeto definido ("Start with some supplier")
+VAGUE_RE = re.compile(r"\b(?:some|any|certain|algum|alguma|alguns|algumas|qualquer)\b|某些|一些", re.IGNORECASE)
+# a ata não comenta a própria transcrição
+TRANSCRIPT_RE = re.compile(r"\b(?:cut off|truncated|incomplete) in the transcript|\b(?:the )?transcript (?:is|was) (?:cut|incomplete|unclear)|"
+                           r"\bcortad[ao] na transcrição|transcrição (?:está |foi )?(?:cortada|incompleta)|não (?:fica|ficou) claro na transcrição|转录(?:中断|不完整)", re.IGNORECASE)
+# fala copiada sem pronome ("Legal, desculpa aí pessoal, entrei atrasado…"): marca de conversa
+ORAL_RE = re.compile(r"\b(?:né|aí|cara|tá|pô|beleza|desculpa|olha|tipo assim|então assim|you know|i mean|guys|man|okay so)\b", re.IGNORECASE)
+# começo que só faz sentido depois da frase anterior, que pode ter caído
+LEAD_RE = re.compile(r"^(?:instead|however|therefore|thus|also|in addition|additionally|furthermore|em vez disso|porém|no entanto|portanto|além disso|também|por isso|而是|但是|因此|此外)\s*,?\s+", re.IGNORECASE)
 MAYBE_RE = re.compile(r"\bteria(?:m)? que\b|\bseria\b", re.IGNORECASE)
 # decisão precisa de aceite dito em voz alta: "dá para fazer" e "a gente pode enviar" são possibilidade e oferta
 AGREE_RE = re.compile(
@@ -1187,6 +1200,21 @@ class Minutes:
                    else "só ofereceu" if OFFERED_RE.search(say) else "não é combinado" if not DEAL_RE.search(say) else "")
             if not why and DOC_RE.search(task) and OWN_RE.search(" ".join(t for w, t in rows[i:i + 8] if w != who)):
                 why = "o outro lado usa o próprio documento"
+            if not why:
+                deal = DEAL_RE.search(firm)
+                lead = text[:text.find(firm[:20])] if firm != text and firm[:20] in text else ""
+                run = []  # falas logo antes, da mesma pessoa, a mais perto primeiro
+                for w, t in reversed(rows[max(0, i - 4):i - 1]):
+                    if w != who:
+                        break
+                    run.append(t.strip())
+                # "Qual é a estratégia? Vocês vão usar um parceiro…": pergunta sobre o plano do outro lado ("What's the term? We'll check" fica)
+                if (WH_RE.search(text) or WH_RE.search(lead)) and re.search(r"\b(?:vocês?|you)\b|你们?|您", deal.group(0) if deal else firm, re.IGNORECASE):
+                    why = "pergunta"
+                elif HYPO_RE.search(firm[:deal.start()] if deal else firm) or any(HYPO_RE.match(t) for t in run[:3]):
+                    why = "hipótese"
+                elif VAGUE_RE.search(task) and len(stems(task)) <= 3:
+                    why = "vaga"
             # a mesma tarefa, logo depois, com outra pessoa: já tinha dono ("can you send?" "I can send" … "you can send")
             taken = not why and next((a for a in acts if a["responsavel"] not in (owner, nd) and 0 < i - a["linhas"][-1] <= 3
                                       and any(self.twin(x, task) or self.twin(task, x) for x in (a["tarefa"], *a.get("pedido", ())))), None)
@@ -1296,13 +1324,26 @@ class Minutes:
         jsys, n, tot = judge_prompt(num), 0, sum(len(p[0]) for t in out for p in t["frases"])
         for t in out:
             for part in t["frases"]:
-                keep = []
+                keep, dropped = [], False
                 for s in part[0]:
                     n += 1
                     self.status(self.tag(f"conferindo frase {n} de {tot}"))
-                    if first_person(s):
-                        log.info("Ata: tirada a frase em primeira pessoa (fala copiada): %s", s)
+                    said = " ".join(rows[i - first][1] for i in part[1] if first <= i < first + len(rows))
+                    if first_person(s) or self.copied(s, said):
+                        log.info("Ata: tirada a frase copiada da fala: %s", s)
+                        dropped = True
                         continue
+                    if TRANSCRIPT_RE.search(s):  # "…, but the full query is cut off in the transcript"
+                        head = re.split(r"[,;]\s+(?:but |mas )?", s)[0]
+                        s = "" if TRANSCRIPT_RE.search(head) or head == s else head.rstrip(".") + "."
+                        log.info("Ata: tirado o comentário sobre a transcrição%s", f": {s}" if s else " (frase inteira)")
+                        if not s:
+                            dropped = True
+                            continue
+                    if dropped or not keep:  # "Instead, …" depois de uma frase que caiu
+                        lead = LEAD_RE.match(s)
+                        s = cap(s[lead.end():]) if lead else s
+                    dropped = False
                     if META_RE.search(s):
                         s = self.unmeta(s)
                         if not s:
@@ -1322,6 +1363,16 @@ class Minutes:
                     if s:
                         keep.append(s)
                 part[0] = keep
+
+    @staticmethod
+    def copied(s, said):
+        """Frase que é a fala colada: com "né", "aí", "cara", "desculpa", ou igual à fala e ainda com cara de fala (pergunta,
+        uma marca de conversa). Só igual não basta: em ata em português o modelo repete trechos técnicos da fala com razão."""
+        w = lambda t: re.findall(r"\w+", t.lower())
+        grams = lambda x: {tuple(x[k:k + 4]) for k in range(len(x) - 3)}
+        g, oral = grams(w(s)), len(ORAL_RE.findall(s))
+        same = len(g) >= 4 and len(g & grams(w(said))) >= 0.5 * len(g)
+        return bool(oral >= 2 or (same and (oral or re.search(r"[?？]", s))))
 
     def unmeta(self, s):
         """Tira da frase o pedaço que fala da própria reunião ("chegou atrasado e disse que as bancadas…").
