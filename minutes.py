@@ -63,6 +63,9 @@ DEAL_RE = re.compile(
     r"\b(?:we|I) (?:need|have) to\b|[我你您](?:们)?(?:来|会|去|负责|明天|下周|星期|周|今天|可以|能|要|得|先|把)|负责|麻烦|请", re.IGNORECASE)
 MUST_RE = re.compile(r"\b(?:tenho|terei|teremos|vou ter) (?:que|de) \w+r\b|\bI(?:'ll| will)? have to\b|我(?:得|需要)", re.IGNORECASE)  # "tenho que falar com eles"
 OFFERED_RE = re.compile(r"\bse vocês? (?:quer|precis|tiver|quis)|\bif you (?:want|need|have)|如果你(?:们)?(?:想|需要|有)", re.IGNORECASE)  # "se quiser, pode consultar"
+# oferta de modelo de documento ("a gente manda o nosso modelo de NDA") e o outro lado dizendo que usa o próprio
+DOC_RE = re.compile(r"\b(?:modelo|model|template|minuta|draft|form|formulário|contrato|NDA|NDE|termo)s?\b|模板|合同|保密协议", re.IGNORECASE)
+OWN_RE = re.compile(r"\b(?:próprio|própria|nosso próprio|nossa própria|our own|we have (?:our|one)|ours)\b|我们自己的|我们有自己", re.IGNORECASE)
 MAYBE_RE = re.compile(r"\bteria(?:m)? que\b|\bseria\b", re.IGNORECASE)
 # decisão precisa de aceite dito em voz alta: "dá para fazer" e "a gente pode enviar" são possibilidade e oferta
 AGREE_RE = re.compile(
@@ -1111,8 +1114,14 @@ class Minutes:
                 continue
             why = ("passou para outra pessoa" if moved else "ninguém assumiu" if vow == "não" else sort if sort != "trabalho" and not WITH_RE.search(task)
                    else "só ofereceu" if OFFERED_RE.search(say) else "não é combinado" if kinds[i] != "promete" and not DEAL_RE.search(say) else "")
+            if not why and DOC_RE.search(task) and OWN_RE.search(" ".join(t for w, t in rows[i:i + 8] if w != who)):
+                why = "o outro lado usa o próprio documento"
             log.info("Ação %s (%s, linha %d): %s | %s", "tirada" if why else "anotada", why or kinds[i], i, owner, task)
             if not why:
+                twin = next((a for a in acts if a["responsavel"] == owner and abs(a["linhas"][0] - i) <= 2 and self.twin(a["tarefa"], task)), None)
+                if twin:  # a mesma coisa dita em duas falas seguidas ("vou ver se tem o braço 3D… eu posso verificar")
+                    twin["linhas"] = sorted({*twin["linhas"], i})
+                    continue
                 # pedidos parecidos feitos em falas diferentes ("peço o CNPJ", "peço as referências") são duas tarefas
                 self.add(acts, {"responsavel": owner, "tarefa": task, "prazo": self.due(d.get("prazo"), [i], rows, 1), "linhas": [i]}, True, 0.7)
         return acts
@@ -1168,6 +1177,14 @@ class Minutes:
                     keep.append((t, x))
             out[f] = keep
         return out
+
+    @staticmethod
+    def twin(a, b):
+        """Mesma tarefa com outras palavras? Conta também "3D", "KPI", "NR-12", que stems() deixa de fora."""
+        key = lambda t: stems(t) | {w.lower() for w in re.findall(r"\b(?=\w*(?:\d|[A-Z]{2}))[\w-]{2,}\b", t)}
+        x, y = sorted((key(a), key(b)), key=len)
+        hit = sum(any(p == q or (min(len(p), len(q)) >= 4 and (p.startswith(q) or q.startswith(p))) for q in y) for p in x)
+        return bool(x) and hit >= 0.75 * len(x)
 
     @staticmethod
     def agreed(rows, x):
