@@ -175,10 +175,16 @@ _SPAN = re.compile(rf"\b(?:({_PTN}) (dia|semana|m[eê]s(?:es)?|hora|minuto)s?|({
 _SPAN_UNIT = {**_UNIT, "hora": 3, "hour": 3, "小时": 3, "minuto": 4, "minute": 4, "分钟": 4}
 
 
+_TENS_W = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90,
+           "vinte": 20, "trinta": 30, "quarenta": 40, "cinquenta": 50, "sessenta": 60, "setenta": 70, "oitenta": 80, "noventa": 90}
+_COMPOUND = re.compile(rf"\b({'|'.join(_TENS_W)})(?:[ -]| e )({'|'.join(k for k in _NUM if len(k) > 1 and 0 < _NUM[k] < 10)})\b")
+
+
 def spans(text):
-    """Períodos citados, em qualquer idioma: "two weeks" e "duas semanas" -> {(2, 1)}."""
+    """Períodos citados, em qualquer idioma: "two weeks" e "duas semanas" -> {(2, 1)}. "twenty eight days" = 28, não 8."""
     out = set()
-    for m in _SPAN.finditer(re.sub(r"\d+月\d*", " ", text.lower())):
+    text = _COMPOUND.sub(lambda m: str(_TENS_W[m[1]] + _NUM[m[2]]), re.sub(r"\d+月\d*", " ", text.lower()))
+    for m in _SPAN.finditer(text):
         n, unit = m[1] or m[3] or m[5], m[2] or m[4] or m[6]
         out.add((_n(n), _SPAN_UNIT[unit]))
     return {x for x in out if x[0] > 1}
