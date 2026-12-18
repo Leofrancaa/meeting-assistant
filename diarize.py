@@ -272,13 +272,35 @@ def _join(labels, X, sim):
 
 
 JOIN_SIM = 0.55
+SMALL_SIM = 0.40  # grupo com pouca fala: a média de poucos trechos é ruidosa, então a mesma pessoa fica em 0,45-0,55
 
 
-def _group(X, sim, bad=None):
+def _absorb(labels, X, sim=SMALL_SIM):
+    """Pedaço de voz com pouca fala (menos de ~1,5% da reunião) que se parece com outro grupo é a mesma pessoa:
+    numa reunião de 47 min saíam 22 "falantes" para 6 pessoas, quase todos com 3 a 40 s e 0,48-0,56 de um dos grandes.
+    Vozes diferentes ficam abaixo de 0,3, então quem falou pouco mas tem voz própria continua separado."""
+    small = min(45.0, 0.015 * sum(x[1] for x in X))  # proporcional: numa conversa curta todo mundo fala pouco
+    # quanto menos fala o menor dos dois tem, menos parecido precisa ser: 0,40 até `small`, subindo até JOIN_SIM em 3x isso
+    need = lambda t: sim + (JOIN_SIM - sim) * min(1.0, max(0.0, t - small) / (2 * small))
+    while True:
+        C = _centroids(labels, X)
+        if len(C) < 2:
+            return labels
+        tot = {k: sum(x[1] for q, x in zip(labels, X) if q == k) for k in C}
+        gap, a, b = max(((float(C[p] @ C[q]) - need(min(tot[p], tot[q])), p, q) for p in C for q in C
+                         if p != q and min(tot[p], tot[q]) <= 0.5 * max(tot[p], tot[q])), default=(-1, 0, 0))
+        if gap < 0:
+            return labels
+        a, b = (a, b) if tot[a] <= tot[b] else (b, a)  # o menor vai para o maior
+        labels = _refine([b if q == a else q for q in labels], X)
+
+
+def _group(X, sim, bad=None, absorb=True):
     bad = _noisy(X) if bad is None else bad
     if bad:
         sim = max(0.5 * sim, sim - 1.4 * bad)
     lab = _join(_refine(_cluster(X, sim), X), X, JOIN_SIM)
+    lab = _absorb(lab, X) if absorb else lab
     return _drop_tiny(lab, X, 5.0, 0.0) if bad > 0.05 else _drop_tiny(lab, X)
 
 
@@ -359,7 +381,7 @@ def _speakers(emb, audio, raw, sim, num=0, split=None, bad=None):
         return segs, {}
     if num:  # nº informado: fica mais exigente até achar gente suficiente e junta os mais parecidos
         for extra in (0, 0.05, 0.1, 0.15, 0.2, 0.25):
-            lab = _group(X, sim + extra, bad)
+            lab = _group(X, sim + extra, bad, absorb=False)
             if len(set(lab)) >= num:
                 break
         while len(set(lab)) > num:
