@@ -92,6 +92,8 @@ def mixed(text, lang, names=()):
     """A frase tem pedaço em outro idioma? ("Ricardo, representante da equipe, welcomes the participants")
     Só olha palavra de ligação: termo técnico em inglês no meio do português é normal."""
     t = re.sub(r"|".join(map(re.escape, sorted(names, key=len, reverse=True))) or r"$^", " ", text)
+    if lang == "English" and sum(w in _PT for w in re.findall(r"\b[a-zà-ÿ]+\b", t)) >= 2:
+        return True  # "Experiência da Fundação Coptec com empresas": a regra de nome próprio abaixo engoliria "Experiência da"
     t = re.sub(r"\b[A-ZÀ-Ý][\w-]+ (?:d[aeo]s?) [A-ZÀ-Ý][\w-]+", " ", t)  # Rio de Janeiro, Ana da Silva
     words = re.findall(r"[^\W\d_]+", t)
     low = [w for w in words if w == w.lower() and not CJK_RE.search(w)]
